@@ -96,6 +96,12 @@ object DiffEngine {
 
         val start = target.startIndex
         val end = target.endIndex
+        if ((start != null) != (end != null)) {
+            return SectionReplacementResult(
+                content = fullContent,
+                error = "Invalid selection range. Re-select the section and try again.",
+            )
+        }
         if (start != null && end != null) {
             return if (
                 start >= 0 &&

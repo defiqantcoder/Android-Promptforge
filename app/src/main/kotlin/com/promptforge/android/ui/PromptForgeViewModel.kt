@@ -82,6 +82,10 @@ data class PromptForgeUiState(
     val expandingField: String? = null,
     val banner: UiBanner? = null,
     val lastExportResult: SaveBlueprintsResult? = null,
+    internal val undoStack: List<WorkspaceSnapshot> = emptyList(),
+    internal val redoStack: List<WorkspaceSnapshot> = emptyList(),
+    internal val userEditedSinceLaunch: Boolean = false,
+    internal val folderSelectedSinceLaunch: Boolean = false,
 ) {
     val workspaceDisplayName: String
         get() = savedTreeLabel
@@ -95,9 +99,6 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
     private val draftStore = DraftStore(appContext)
     private val preferences = AppPreferences(appContext)
 
-    private val undoStack = ArrayDeque<WorkspaceSnapshot>()
-    private val redoStack = ArrayDeque<WorkspaceSnapshot>()
-    private var userEditedSinceLaunch = false
     private var autosaveJob: Job? = null
     private var bannerDismissJob: Job? = null
 
@@ -123,7 +124,7 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
             val drafts = draftStore.listDrafts()
 
             _uiState.update { state ->
-                if (drafts.isNotEmpty() && !userEditedSinceLaunch) {
+                if (drafts.isNotEmpty() && !state.userEditedSinceLaunch) {
                     val latest = drafts.first()
                     state.copy(
                         keyConnected = hasKey,
@@ -133,7 +134,11 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                         context = latest.context,
                         blueprints = latest.blueprints,
                         stitchSummary = latest.stitchSummary,
-                        savedTreeLabel = latest.outputFolder ?: state.savedTreeLabel,
+                        savedTreeLabel = if (state.folderSelectedSinceLaunch) {
+                            state.savedTreeLabel
+                        } else {
+                            latest.outputFolder ?: state.savedTreeLabel
+                        },
                     )
                 } else {
                     state.copy(
@@ -163,17 +168,21 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(banner = null) }
     }
 
-    private fun pushHistory(snapshot: WorkspaceSnapshot) {
-        if (undoStack.size >= MAX_HISTORY) {
-            undoStack.removeFirst()
-        }
-        undoStack.addLast(snapshot)
-        redoStack.clear()
+    private fun pushUndoSnapshot(state: PromptForgeUiState): PromptForgeUiState {
+        val snapshot = WorkspaceSnapshot(state.context, state.blueprints)
+        val nextUndo = (state.undoStack + snapshot).takeLast(MAX_HISTORY)
+        return state.copy(
+            undoStack = nextUndo,
+            redoStack = emptyList(),
+            canUndo = nextUndo.isNotEmpty(),
+            canRedo = false,
+            userEditedSinceLaunch = true,
+        )
     }
 
     private fun scheduleAutosave() {
         val snapshot = _uiState.value
-        if (!snapshot.draftsHydrated || !userEditedSinceLaunch) return
+        if (!snapshot.draftsHydrated || !snapshot.userEditedSinceLaunch) return
         autosaveJob?.cancel()
         autosaveJob = viewModelScope.launch {
             delay(900)
@@ -334,16 +343,10 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun updateContext(transform: (ProjectContext) -> ProjectContext) {
-        userEditedSinceLaunch = true
         _uiState.update { state ->
             val nextCtx = transform(state.context)
             if (nextCtx == state.context) return@update state
-            pushHistory(WorkspaceSnapshot(state.context, state.blueprints))
-            state.copy(
-                context = nextCtx,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
-            )
+            pushUndoSnapshot(state).copy(context = nextCtx)
         }
         scheduleAutosave()
     }
@@ -358,55 +361,67 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     fun editMarkdown(tab: BlueprintTab, nextContent: String) {
         if (!tab.isMarkdownFile) return
-        userEditedSinceLaunch = true
         _uiState.update { state ->
-            state.copy(blueprints = state.blueprints.withUpdatedTab(tab, nextContent))
+            state.copy(
+                blueprints = state.blueprints.withUpdatedTab(tab, nextContent),
+                userEditedSinceLaunch = true,
+            )
         }
         scheduleAutosave()
     }
 
     fun undo() {
-        if (undoStack.isEmpty()) return
-        userEditedSinceLaunch = true
+        var didUndo = false
         _uiState.update { state ->
-            val last = undoStack.removeLast()
-            if (redoStack.size >= MAX_HISTORY) redoStack.removeFirst()
-            redoStack.addLast(WorkspaceSnapshot(state.context, state.blueprints))
+            val last = state.undoStack.lastOrNull() ?: return@update state
+            didUndo = true
+            val nextUndo = state.undoStack.dropLast(1)
+            val currentSnapshot = WorkspaceSnapshot(state.context, state.blueprints)
+            val nextRedo = (state.redoStack + currentSnapshot).takeLast(MAX_HISTORY)
             state.copy(
                 context = last.context,
                 blueprints = last.blueprints,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
+                undoStack = nextUndo,
+                redoStack = nextRedo,
+                canUndo = nextUndo.isNotEmpty(),
+                canRedo = nextRedo.isNotEmpty(),
+                userEditedSinceLaunch = true,
             )
         }
-        notify("Undid last change.")
-        scheduleAutosave()
+        if (didUndo) {
+            notify("Undid last change.")
+            scheduleAutosave()
+        }
     }
 
     fun redo() {
-        if (redoStack.isEmpty()) return
-        userEditedSinceLaunch = true
+        var didRedo = false
         _uiState.update { state ->
-            val next = redoStack.removeLast()
-            if (undoStack.size >= MAX_HISTORY) undoStack.removeFirst()
-            undoStack.addLast(WorkspaceSnapshot(state.context, state.blueprints))
+            val next = state.redoStack.lastOrNull() ?: return@update state
+            didRedo = true
+            val nextRedo = state.redoStack.dropLast(1)
+            val currentSnapshot = WorkspaceSnapshot(state.context, state.blueprints)
+            val nextUndo = (state.undoStack + currentSnapshot).takeLast(MAX_HISTORY)
             state.copy(
                 context = next.context,
                 blueprints = next.blueprints,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
+                undoStack = nextUndo,
+                redoStack = nextRedo,
+                canUndo = nextUndo.isNotEmpty(),
+                canRedo = nextRedo.isNotEmpty(),
+                userEditedSinceLaunch = true,
             )
         }
-        notify("Redid change.")
-        scheduleAutosave()
+        if (didRedo) {
+            notify("Redid change.")
+            scheduleAutosave()
+        }
     }
 
     fun formatVariables() {
-        userEditedSinceLaunch = true
         val wsRegex = Regex("""\s+""")
         _uiState.update { state ->
-            pushHistory(WorkspaceSnapshot(state.context, state.blueprints))
-            state.copy(
+            pushUndoSnapshot(state).copy(
                 context = state.context.copy(
                     appName = state.context.appName.trim().replace(wsRegex, " "),
                     appIdea = state.context.appIdea.trim().replace(wsRegex, " "),
@@ -419,8 +434,6 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                     agentsMd = state.blueprints.agentsMd.trim(),
                     designMd = state.blueprints.designMd?.trim(),
                 ),
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
             )
         }
         notify("Formatted workspace variables and Markdown whitespace.")
@@ -428,11 +441,9 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun resetWorkspace() {
-        userEditedSinceLaunch = true
         val freshId = "draft-${System.currentTimeMillis()}"
         _uiState.update { state ->
-            pushHistory(WorkspaceSnapshot(state.context, state.blueprints))
-            state.copy(
+            pushUndoSnapshot(state).copy(
                 activeDraftId = freshId,
                 context = StackMetadata.INITIAL_CONTEXT,
                 blueprints = StackMetadata.DEFAULT_BLUEPRINTS,
@@ -441,8 +452,6 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                 isCompareMode = false,
                 activeTab = BlueprintTab.SPEC,
                 mobilePane = MobileWorkspacePane.INPUT_DECK,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
             )
         }
         notify("Started a new blueprint draft (previous draft preserved in history).")
@@ -462,11 +471,7 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
             val result = geminiClient.generateBlueprints(current.context)
             result.fold(
                 onSuccess = { generated ->
-                    userEditedSinceLaunch = true
-                    var mergedForSave: BlueprintBundle = generated
-                    var latestSnapshot = _uiState.value
                     _uiState.update { state ->
-                        pushHistory(WorkspaceSnapshot(state.context, state.blueprints))
                         val nextTasks = state.stitchSummary?.let { summary ->
                             StackMetadata.syncStitchScreensIntoTasks(generated.tasksMd, summary)
                         } ?: generated.tasksMd
@@ -474,25 +479,22 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                             tasksMd = nextTasks,
                             designMd = generated.designMd ?: state.blueprints.designMd,
                         )
-                        mergedForSave = merged
                         val nextTab = if (state.activeTab == BlueprintTab.STITCH) BlueprintTab.SPEC else state.activeTab
-                        latestSnapshot = state.copy(
+                        pushUndoSnapshot(state).copy(
                             isGenerating = false,
                             previousBlueprints = state.blueprints,
                             blueprints = merged,
                             activeTab = nextTab,
                             mobilePane = MobileWorkspacePane.BLUEPRINTS,
-                            canUndo = undoStack.isNotEmpty(),
-                            canRedo = redoStack.isNotEmpty(),
                         )
-                        latestSnapshot
                     }
+                    val latest = _uiState.value
                     persistDraftImmediately(
-                        draftId = latestSnapshot.activeDraftId,
-                        context = latestSnapshot.context,
-                        blueprints = mergedForSave,
-                        stitchSummary = latestSnapshot.stitchSummary,
-                        outputLabel = latestSnapshot.savedTreeLabel,
+                        draftId = latest.activeDraftId,
+                        context = latest.context,
+                        blueprints = latest.blueprints,
+                        stitchSummary = latest.stitchSummary,
+                        outputLabel = latest.savedTreeLabel,
                     )
                     notify("Blueprints updated from Gemini and cached offline.")
                 },
@@ -542,23 +544,20 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun acceptDiff(field: ExpandableField) {
-        val current = _uiState.value
-        val applied = DiffEngine.applyAcceptDiff(current.context, current.pendingDiffs, field)
-        if (!applied.applied) return
-        userEditedSinceLaunch = true
-
+        var appliedContext: ProjectContext? = null
         _uiState.update { state ->
-            pushHistory(WorkspaceSnapshot(state.context, state.blueprints))
-            state.copy(
+            val applied = DiffEngine.applyAcceptDiff(state.context, state.pendingDiffs, field)
+            if (!applied.applied) return@update state
+            appliedContext = applied.nextContext
+            pushUndoSnapshot(state).copy(
                 context = applied.nextContext,
                 pendingDiffs = applied.nextDiffs,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
             )
         }
+        val nextContext = appliedContext ?: return
         val msg = if (field == ExpandableField.STACK_RECOMMENDATION) {
-            val sec = applied.nextContext.secondaryLanguage?.let { " + $it" }.orEmpty()
-            "Applied AI stack recommendation (${applied.nextContext.primaryLanguage}$sec)."
+            val sec = nextContext.secondaryLanguage?.let { " + $it" }.orEmpty()
+            "Applied AI stack recommendation (${nextContext.primaryLanguage}$sec)."
         } else {
             "Accepted AI suggestion for ${field.displayLabel}."
         }
@@ -567,13 +566,12 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun revertDiff(field: ExpandableField) {
-        val current = _uiState.value
-        val reverted = DiffEngine.applyRevertDiff(current.context, current.pendingDiffs, field)
-        userEditedSinceLaunch = true
         _uiState.update { state ->
+            val reverted = DiffEngine.applyRevertDiff(state.context, state.pendingDiffs, field)
             state.copy(
                 context = reverted.nextContext,
                 pendingDiffs = reverted.nextDiffs,
+                userEditedSinceLaunch = true,
             )
         }
         notify("Reverted to previous value.")
@@ -602,29 +600,31 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
             )
             result.fold(
                 onSuccess = { response ->
-                    val latestContent = _uiState.value.blueprints.getMarkdownForTab(activeTab)
-                    val replaced = DiffEngine.applySectionReplacement(
-                        fullContent = latestContent,
-                        target = target,
-                        replacement = response.expandedText,
-                    )
-                    if (replaced.error != null) {
-                        _uiState.update { it.copy(expandingField = null) }
-                        notify(replaced.error, BannerKind.ERROR)
+                    var replacementError: String? = null
+                    _uiState.update { s ->
+                        val latestContent = s.blueprints.getMarkdownForTab(activeTab)
+                        val replaced = DiffEngine.applySectionReplacement(
+                            fullContent = latestContent,
+                            target = target,
+                            replacement = response.expandedText,
+                        )
+                        if (replaced.error != null) {
+                            replacementError = replaced.error
+                            s.copy(expandingField = null)
+                        } else {
+                            pushUndoSnapshot(s).copy(
+                                expandingField = null,
+                                previousBlueprints = s.blueprints,
+                                blueprints = s.blueprints.withUpdatedTab(activeTab, replaced.content),
+                            )
+                        }
+                    }
+                    val err = replacementError
+                    if (err != null) {
+                        notify(err, BannerKind.ERROR)
                         return@fold
                     }
 
-                    userEditedSinceLaunch = true
-                    _uiState.update { s ->
-                        pushHistory(WorkspaceSnapshot(s.context, s.blueprints))
-                        s.copy(
-                            expandingField = null,
-                            previousBlueprints = s.blueprints,
-                            blueprints = s.blueprints.withUpdatedTab(activeTab, replaced.content),
-                            canUndo = undoStack.isNotEmpty(),
-                            canRedo = redoStack.isNotEmpty(),
-                        )
-                    }
                     notify(
                         if (hasSelection) {
                             "Enhanced selected section in $fileName."
@@ -661,10 +661,7 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
             val result = StitchZipParser.parseFromUri(appContext.contentResolver, uri)
             result.fold(
                 onSuccess = { summary ->
-                    userEditedSinceLaunch = true
-                    var latestState = _uiState.value
                     _uiState.update { state ->
-                        pushHistory(WorkspaceSnapshot(state.context, state.blueprints))
                         val merged = state.blueprints.copy(
                             designMd = summary.designMd,
                             tasksMd = StackMetadata.syncStitchScreensIntoTasks(state.blueprints.tasksMd, summary),
@@ -673,22 +670,20 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                                 summary,
                             ),
                         )
-                        latestState = state.copy(
+                        pushUndoSnapshot(state).copy(
                             isParsingZip = false,
                             previousBlueprints = state.blueprints,
                             stitchSummary = summary,
                             blueprints = merged,
-                            canUndo = undoStack.isNotEmpty(),
-                            canRedo = redoStack.isNotEmpty(),
                         )
-                        latestState
                     }
+                    val latest = _uiState.value
                     persistDraftImmediately(
-                        draftId = latestState.activeDraftId,
-                        context = latestState.context,
-                        blueprints = latestState.blueprints,
+                        draftId = latest.activeDraftId,
+                        context = latest.context,
+                        blueprints = latest.blueprints,
                         stitchSummary = summary,
-                        outputLabel = latestState.savedTreeLabel,
+                        outputLabel = latest.savedTreeLabel,
                     )
                     notify(
                         "Parsed ${summary.zipName} in memory: ${summary.screens.size} screens & ${summary.hexColors.size} colors synced to design.md & tasks.md.",
@@ -718,6 +713,7 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                 savedTreeUri = uriStr,
                 savedTreeLabel = label,
                 lastExportResult = null,
+                folderSelectedSinceLaunch = true,
             )
         }
         notify("Workspace output folder set to $label")
@@ -792,10 +788,8 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun loadDraft(draft: SavedProjectDraft) {
-        userEditedSinceLaunch = true
         _uiState.update { state ->
-            pushHistory(WorkspaceSnapshot(state.context, state.blueprints))
-            state.copy(
+            pushUndoSnapshot(state).copy(
                 activeDraftId = draft.id,
                 context = draft.context,
                 blueprints = draft.blueprints,
@@ -804,8 +798,6 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                 pendingDiffs = emptyMap(),
                 isCompareMode = false,
                 draftsModalOpen = false,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
             )
         }
         notify("Loaded offline draft \"${draft.name}\".")

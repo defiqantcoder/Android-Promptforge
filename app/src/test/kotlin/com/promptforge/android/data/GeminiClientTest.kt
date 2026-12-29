@@ -20,6 +20,13 @@ class GeminiClientTest {
     }
 
     @Test
+    fun modelConstantUsesSupportedExplicitEndpoint() {
+        assertEquals("gemini-3.5-flash-lite", GeminiClient.GEMINI_MODEL)
+        assertFalse(GeminiClient.GEMINI_ENDPOINT.contains("gemini-2.5-flash"))
+        assertTrue(GeminiClient.GEMINI_ENDPOINT.endsWith("/models/${GeminiClient.GEMINI_MODEL}:generateContent"))
+    }
+
+    @Test
     fun schemasIncludeAllRequiredFields() {
         val expandSchema = GeminiClient.expandFieldResponseSchema()
         val expandReqArray = expandSchema.getJSONArray("required")
