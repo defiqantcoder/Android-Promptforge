@@ -1,0 +1,509 @@
+package com.promptforge.android.data
+
+import com.promptforge.android.domain.BlueprintBundle
+import com.promptforge.android.domain.ExpandFieldRequest
+import com.promptforge.android.domain.ExpandFieldResponse
+import com.promptforge.android.domain.ProjectContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.UnknownHostException
+import javax.net.ssl.HttpsURLConnection
+import kotlin.math.min
+
+class GeminiClient(
+    private val apiKeyProvider: ApiKeyProvider,
+) {
+    suspend fun expandField(request: ExpandFieldRequest): Result<ExpandFieldResponse> =
+        withContext(Dispatchers.IO) {
+            val fieldName = request.fieldName.trim()
+            if (fieldName.isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Target field name is required for AI expansion."),
+                )
+            }
+
+            val prompt = buildString {
+                append("You are PromptForge, a concise software architecture assistant.\n")
+                append("Given the full project context below, expand or improve ONLY the requested field.\n")
+                append("Adapt your suggestion specifically to targetPlatform, primaryLanguage, secondaryLanguage, and complexityTier.\n\n")
+                append(formatContextBlock(request.context))
+                append("\n\nTarget Field: $fieldName\n")
+                append("Current Value: ${request.currentValue.trim()}\n\n")
+                append("Return strict JSON with:\n")
+                append("- expanded_text: concrete improved text for this field\n")
+                append("- context_used: short labels of the project context applied\n")
+                append("- trade_offs: 1 to 3 concise trade-off notes for this recommendation")
+            }
+
+            val rawResult = callGeminiStructured(
+                prompt = prompt,
+                temperature = 0.35,
+                responseSchema = expandFieldResponseSchema(),
+                readTimeoutMs = EXPAND_TIMEOUT_MS,
+            )
+
+            rawResult.fold(
+                onSuccess = { rawJson ->
+                    val parsed = runCatching {
+                        parseExpandSchemaPayload(rawJson)
+                    }.getOrElse {
+                        return@withContext Result.failure(
+                            IllegalStateException("Gemini returned malformed JSON for field expansion. Please try again."),
+                        )
+                    }
+
+                    val expanded = parsed.expandedText.trim()
+                    if (expanded.isEmpty()) {
+                        return@withContext Result.failure(
+                            IllegalStateException("Gemini returned an empty field expansion."),
+                        )
+                    }
+
+                    val contextUsed = parsed.contextUsed
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .ifEmpty { defaultContextTags(request.context) }
+
+                    val tradeOffs = parsed.tradeOffs
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+
+                    Result.success(
+                        ExpandFieldResponse(
+                            fieldName = fieldName,
+                            expandedText = expanded,
+                            contextUsed = contextUsed,
+                            tradeOffs = tradeOffs,
+                        ),
+                    )
+                },
+                onFailure = { Result.failure(it) },
+            )
+        }
+
+    suspend fun generateBlueprints(context: ProjectContext): Result<BlueprintBundle> =
+        withContext(Dispatchers.IO) {
+            if (context.appName.trim().isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Please enter an Application Name before generating blueprints."),
+                )
+            }
+
+            val prompt = buildString {
+                append("You are PromptForge, a principal software architect.\n")
+                append("Generate a complete, cohesive AI-ready blueprint suite tailored strictly to ")
+                append("targetPlatform, primaryLanguage, secondaryLanguage, and complexityTier.\n")
+                append("Include a concise stack Pros/Cons trade-off table inside planMd, platform-adapted ")
+                append("storage/auth/IPC/packaging rules in specMd and AGENTS.md, and actionable phases in tasksMd.\n\n")
+                append(formatContextBlock(context))
+            }
+
+            val rawResult = callGeminiStructured(
+                prompt = prompt,
+                temperature = 0.30,
+                responseSchema = blueprintsResponseSchema(),
+                readTimeoutMs = BLUEPRINTS_TIMEOUT_MS,
+            )
+
+            rawResult.fold(
+                onSuccess = { rawJson ->
+                    val bundle = runCatching {
+                        PromptForgeJson.decodeBlueprintBundle(rawJson)
+                    }.getOrElse {
+                        return@withContext Result.failure(
+                            IllegalStateException(
+                                "Gemini returned malformed blueprint JSON. Try regenerating with a clearer prompt.",
+                            ),
+                        )
+                    }
+
+                    if (
+                        bundle.specMd.isBlank() ||
+                        bundle.planMd.isBlank() ||
+                        bundle.tasksMd.isBlank() ||
+                        bundle.agentsMd.isBlank()
+                    ) {
+                        return@withContext Result.failure(
+                            IllegalStateException("Gemini returned an incomplete blueprint suite. Please try again."),
+                        )
+                    }
+
+                    Result.success(bundle)
+                },
+                onFailure = { Result.failure(it) },
+            )
+        }
+
+    private suspend fun callGeminiStructured(
+        prompt: String,
+        temperature: Double,
+        responseSchema: JSONObject,
+        readTimeoutMs: Int,
+    ): Result<String> {
+        val apiKey = apiKeyProvider.loadApiKey().getOrElse { return Result.failure(it) }
+
+        val requestPayload = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", prompt)),
+                    ),
+                ),
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("temperature", temperature)
+                    put("responseMimeType", "application/json")
+                    put("responseSchema", responseSchema)
+                },
+            )
+        }
+        val bodyBytes = requestPayload.toString().encodeToByteArray()
+
+        for (attempt in 0..MAX_RETRIES) {
+            var connection: HttpsURLConnection? = null
+            try {
+                connection = (URL(GEMINI_ENDPOINT).openConnection() as HttpsURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    this.readTimeout = readTimeoutMs
+                    doInput = true
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("x-goog-api-key", apiKey)
+                    setFixedLengthStreamingMode(bodyBytes.size)
+                }
+
+                connection.outputStream.use { out ->
+                    out.write(bodyBytes)
+                    out.flush()
+                }
+
+                val statusCode = connection.responseCode
+                if (statusCode in 200..299) {
+                    val responseBody = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val candidateText = runCatching {
+                        extractCandidateText(responseBody)
+                    }.getOrElse {
+                        return Result.failure(
+                            IllegalStateException(
+                                sanitizeErrorText("Gemini returned an unreadable response format.", apiKey),
+                            ),
+                        )
+                    }
+
+                    if (candidateText == null) {
+                        return Result.failure(
+                            IllegalStateException(
+                                sanitizeErrorText("Gemini returned an empty response. Please try again.", apiKey),
+                            ),
+                        )
+                    }
+
+                    return Result.success(stripCodeFences(candidateText))
+                }
+
+                if (isRetryableStatus(statusCode) && attempt < MAX_RETRIES) {
+                    val retryAfter = connection.getHeaderField("Retry-After")
+                    delay(computeBackoffDelayMs(attempt, retryAfter))
+                    continue
+                }
+
+                return Result.failure(IllegalStateException(mapHttpStatus(statusCode, apiKey)))
+            } catch (err: IOException) {
+                val isTransient = err is SocketTimeoutException || err is ConnectException
+                if (isTransient && attempt < MAX_RETRIES) {
+                    delay(computeBackoffDelayMs(attempt, null))
+                    continue
+                }
+                return Result.failure(IllegalStateException(mapNetworkError(err, apiKey)))
+            } catch (_: Exception) {
+                return Result.failure(
+                    IllegalStateException(
+                        sanitizeErrorText("A network error occurred while contacting Gemini. Please try again.", apiKey),
+                    ),
+                )
+            } finally {
+                connection?.disconnect()
+            }
+        }
+
+        return Result.failure(
+            IllegalStateException(
+                sanitizeErrorText("Gemini request failed after retries. Please try again.", apiKey),
+            ),
+        )
+    }
+
+    internal data class ExpandSchemaPayload(
+        val expandedText: String,
+        val contextUsed: List<String> = emptyList(),
+        val tradeOffs: List<String> = emptyList(),
+    )
+
+    companion object {
+        private const val GEMINI_ENDPOINT =
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+
+        private const val CONNECT_TIMEOUT_MS = 15_000
+        private const val EXPAND_TIMEOUT_MS = 35_000
+        private const val BLUEPRINTS_TIMEOUT_MS = 65_000
+
+        private const val MAX_RETRIES = 3
+        private const val BASE_BACKOFF_MS = 750L
+        const val MAX_BACKOFF_MS = 8_000L
+
+        private val AIZA_KEY_REGEX = Regex("""AIza[A-Za-z0-9_\-]*""")
+        private val QUERY_KEY_REGEX = Regex("""(?i)(key=)[^&\s"']+""")
+
+        internal fun parseExpandSchemaPayload(rawJson: String): ExpandSchemaPayload {
+            val obj = JSONObject(rawJson)
+            val expandedText = obj.getString("expanded_text")
+            val ctxArr = obj.optJSONArray("context_used")
+            val tradeArr = obj.optJSONArray("trade_offs")
+            return ExpandSchemaPayload(
+                expandedText = expandedText,
+                contextUsed = buildList {
+                    if (ctxArr != null) {
+                        for (i in 0 until ctxArr.length()) {
+                            if (!ctxArr.isNull(i)) add(ctxArr.getString(i))
+                        }
+                    }
+                },
+                tradeOffs = buildList {
+                    if (tradeArr != null) {
+                        for (i in 0 until tradeArr.length()) {
+                            if (!tradeArr.isNull(i)) add(tradeArr.getString(i))
+                        }
+                    }
+                },
+            )
+        }
+
+        internal fun extractCandidateText(responseBody: String): String? {
+            val root = JSONObject(responseBody)
+            val candidates = root.optJSONArray("candidates") ?: return null
+            if (candidates.length() == 0) return null
+            val content = candidates.optJSONObject(0)?.optJSONObject("content") ?: return null
+            val parts = content.optJSONArray("parts") ?: return null
+            for (i in 0 until parts.length()) {
+                val text = parts.optJSONObject(i)?.optString("text", "")?.takeIf { it.isNotBlank() }
+                if (text != null) return text
+            }
+            return null
+        }
+
+        fun sanitizeErrorText(raw: String, apiKey: String): String {
+            var sanitized = if (apiKey.isNotEmpty()) {
+                raw.replace(apiKey, "[REDACTED]")
+            } else {
+                raw
+            }
+            sanitized = AIZA_KEY_REGEX.replace(sanitized, "[REDACTED]")
+            sanitized = QUERY_KEY_REGEX.replace(sanitized) { match -> "${match.groupValues[1]}[REDACTED]" }
+
+            val trimmed = sanitized.trim()
+            return if (trimmed.length > 240) {
+                trimmed.take(240) + "..."
+            } else {
+                trimmed
+            }
+        }
+
+        fun mapNetworkError(err: IOException, apiKey: String): String {
+            val message = when (err) {
+                is SocketTimeoutException ->
+                    "Gemini request timed out. Please check your connection and try again."
+                is UnknownHostException, is ConnectException ->
+                    "Could not connect to the Gemini API. Verify your internet connection and retry."
+                else ->
+                    "A network error occurred while contacting Gemini. Please try again."
+            }
+            return sanitizeErrorText(message, apiKey)
+        }
+
+        fun mapHttpStatus(statusCode: Int, apiKey: String): String {
+            val message = when (statusCode) {
+                HttpURLConnection.HTTP_BAD_REQUEST ->
+                    "Gemini rejected the request payload. Check your inputs and try again."
+                HttpURLConnection.HTTP_UNAUTHORIZED, HttpURLConnection.HTTP_FORBIDDEN ->
+                    "Gemini API key was rejected or lacks permission. Update it in Settings."
+                HttpURLConnection.HTTP_NOT_FOUND ->
+                    "The configured Gemini model endpoint was not found."
+                429 ->
+                    "Gemini rate limit reached after retries. Wait a moment and try again."
+                in 500..599 ->
+                    "Gemini service is temporarily unavailable. Please try again shortly."
+                else ->
+                    "Gemini returned an unexpected status ($statusCode)."
+            }
+            return sanitizeErrorText(message, apiKey)
+        }
+
+        fun isRetryableStatus(statusCode: Int): Boolean =
+            statusCode == 429 ||
+                statusCode == HttpURLConnection.HTTP_CLIENT_TIMEOUT ||
+                statusCode == HttpURLConnection.HTTP_BAD_GATEWAY ||
+                statusCode == HttpURLConnection.HTTP_UNAVAILABLE ||
+                statusCode == HttpURLConnection.HTTP_GATEWAY_TIMEOUT
+
+        fun computeBackoffDelayMs(attempt: Int, retryAfterHeader: String?): Long {
+            val parsedSecs = retryAfterHeader?.trim()?.toLongOrNull()
+            if (parsedSecs != null && parsedSecs >= 0L) {
+                val clamped = min(parsedSecs.coerceAtMost(MAX_BACKOFF_MS / 1000L + 1L) * 1000L, MAX_BACKOFF_MS)
+                return clamped.coerceAtLeast(250L)
+            }
+            val shift = attempt.coerceIn(0, 5)
+            val exp = BASE_BACKOFF_MS * (1L shl shift)
+            val jitter = ((attempt.toLong() + 1L) * 137L) % 300L
+            return min(exp + jitter, MAX_BACKOFF_MS)
+        }
+
+        fun stripCodeFences(raw: String): String {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("```")) return trimmed
+            val afterOpen = trimmed.removePrefix("```")
+            val newlineIdx = afterOpen.indexOf('\n')
+            val afterLang = if (newlineIdx >= 0) afterOpen.substring(newlineIdx + 1) else afterOpen
+            return afterLang.trim().removeSuffix("```").trim()
+        }
+
+        fun defaultContextTags(ctx: ProjectContext): List<String> = buildList {
+            add("Target OS: ${ctx.targetPlatform.label}")
+            add("Primary: ${ctx.primaryLanguage.trim()}")
+            ctx.secondaryLanguage
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.equals("None", ignoreCase = true) }
+                ?.let { add("Secondary: $it") }
+            add("Tier: ${ctx.complexityTier.label}")
+        }
+
+        fun formatContextBlock(ctx: ProjectContext): String {
+            val secondary = ctx.secondaryLanguage?.trim()?.takeIf { it.isNotEmpty() } ?: "None"
+            val extra = ctx.extraNotes?.trim()?.takeIf { it.isNotEmpty() } ?: "None"
+            return buildString {
+                append("Application Name: ${ctx.appName.trim()}\n")
+                append("App Idea: ${ctx.appIdea.trim()}\n")
+                append("targetPlatform: ${ctx.targetPlatform.label}\n")
+                append("primaryLanguage: ${ctx.primaryLanguage.trim()}\n")
+                append("secondaryLanguage: $secondary\n")
+                append("complexityTier: ${ctx.complexityTier.label}\n")
+                append("Authentication & Security: ${ctx.authSecurity.trim()}\n")
+                append("Extra Notes: $extra")
+            }
+        }
+
+        fun expandFieldResponseSchema(): JSONObject = JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().apply {
+                    put(
+                        "expanded_text",
+                        JSONObject().apply {
+                            put("type", "STRING")
+                            put("description", "Improved, concrete text for the requested field tailored to the project context.")
+                        },
+                    )
+                    put(
+                        "context_used",
+                        JSONObject().apply {
+                            put("type", "ARRAY")
+                            put("items", JSONObject().put("type", "STRING"))
+                            put("description", "Short tags listing the exact form context values used (targetPlatform, primaryLanguage, secondaryLanguage, complexityTier).")
+                        },
+                    )
+                    put(
+                        "trade_offs",
+                        JSONObject().apply {
+                            put("type", "ARRAY")
+                            put("items", JSONObject().put("type", "STRING"))
+                            put("description", "Concise architectural trade-offs or notes relevant to the expanded text.")
+                        },
+                    )
+                },
+            )
+            put(
+                "required",
+                JSONArray()
+                    .put("expanded_text")
+                    .put("context_used")
+                    .put("trade_offs"),
+            )
+        }
+
+        fun blueprintsResponseSchema(): JSONObject = JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().apply {
+                    put(
+                        "specMd",
+                        JSONObject().apply {
+                            put("type", "STRING")
+                            put("description", "Complete spec.md technical specification adapted to targetPlatform and complexityTier.")
+                        },
+                    )
+                    put(
+                        "planMd",
+                        JSONObject().apply {
+                            put("type", "STRING")
+                            put("description", "Complete plan.md implementation plan including a Markdown stack Pros/Cons trade-off table.")
+                        },
+                    )
+                    put(
+                        "tasksMd",
+                        JSONObject().apply {
+                            put("type", "STRING")
+                            put("description", "Complete tasks.md phased execution checklist using Markdown checkboxes.")
+                        },
+                    )
+                    put(
+                        "agentsMd",
+                        JSONObject().apply {
+                            put("type", "STRING")
+                            put("description", "Complete AGENTS.md coding-agent rules, security boundaries, and verification commands.")
+                        },
+                    )
+                    put(
+                        "stitchGlobalPrompt",
+                        JSONObject().apply {
+                            put("type", "STRING")
+                            put("description", "Global Aesthetic Token Prompt for Google Stitch.")
+                        },
+                    )
+                    put(
+                        "stitchScreenPrompts",
+                        JSONObject().apply {
+                            put("type", "ARRAY")
+                            put("items", JSONObject().put("type", "STRING"))
+                            put("description", "Sequential per-screen UI prompts for Google Stitch formatted as 'Screen Title — Description'.")
+                        },
+                    )
+                },
+            )
+            put(
+                "required",
+                JSONArray()
+                    .put("specMd")
+                    .put("planMd")
+                    .put("tasksMd")
+                    .put("agentsMd")
+                    .put("stitchGlobalPrompt")
+                    .put("stitchScreenPrompts"),
+            )
+        }
+    }
+}
