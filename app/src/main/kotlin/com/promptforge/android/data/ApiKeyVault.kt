@@ -26,6 +26,7 @@ fun interface ApiKeyProvider {
 class ApiKeyVault(context: Context) : ApiKeyProvider {
     private val appContext = context.applicationContext
     private val vaultFile = File(appContext.noBackupFilesDir, VAULT_FILE_NAME)
+    private val pocketPalTokenFile = File(appContext.noBackupFilesDir, POCKETPAL_TOKEN_FILE_NAME)
     private val lock = Any()
 
     fun setApiKey(rawKey: String): Result<Unit> = synchronized(lock) {
@@ -38,45 +39,7 @@ class ApiKeyVault(context: Context) : ApiKeyProvider {
                 IllegalArgumentException("API key looks too short. Please paste a valid Gemini API key."),
             )
         }
-
-        return runCatching {
-            val secretKey = getOrCreateSecretKey()
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
-            val iv = cipher.iv
-            require(iv.isNotEmpty() && iv.size <= 32) { "Unexpected GCM IV size" }
-            val encrypted = cipher.doFinal(trimmed.encodeToByteArray())
-
-            val payload = ByteArray(1 + iv.size + encrypted.size)
-            payload[0] = iv.size.toByte()
-            System.arraycopy(iv, 0, payload, 1, iv.size)
-            System.arraycopy(encrypted, 0, payload, 1 + iv.size, encrypted.size)
-
-            val parent = vaultFile.parentFile
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs()
-            }
-            val tmpFile = File(parent, ".${VAULT_FILE_NAME}.tmp")
-            try {
-                FileOutputStream(tmpFile).use { fos ->
-                    fos.write(payload)
-                    fos.fd.sync()
-                }
-                if (!tmpFile.renameTo(vaultFile)) {
-                    vaultFile.writeBytes(payload)
-                    tmpFile.delete()
-                }
-            } finally {
-                if (tmpFile.exists()) {
-                    tmpFile.delete()
-                }
-            }
-        }.fold(
-            onSuccess = { Result.success(Unit) },
-            onFailure = {
-                Result.failure(IllegalStateException("Failed to encrypt and save API key to Android Keystore."))
-            },
-        )
+        return writeSecretToFile(vaultFile, trimmed, "Failed to encrypt and save API key to Android Keystore.")
     }
 
     fun hasApiKey(): Boolean = synchronized(lock) {
@@ -88,9 +51,11 @@ class ApiKeyVault(context: Context) : ApiKeyProvider {
             if (vaultFile.exists() && !vaultFile.delete()) {
                 error("Could not delete encrypted vault file")
             }
-            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            if (ks.containsAlias(KEY_ALIAS)) {
-                ks.deleteEntry(KEY_ALIAS)
+            if (!pocketPalTokenFile.exists()) {
+                val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                if (ks.containsAlias(KEY_ALIAS)) {
+                    ks.deleteEntry(KEY_ALIAS)
+                }
             }
         }.fold(
             onSuccess = { Result.success(Unit) },
@@ -101,11 +66,93 @@ class ApiKeyVault(context: Context) : ApiKeyProvider {
     }
 
     override fun loadApiKey(): Result<String> = synchronized(lock) {
-        if (!vaultFile.exists()) {
-            return Result.failure(IllegalStateException(MISSING_KEY_MSG))
+        readSecretFromFile(vaultFile, MISSING_KEY_MSG)
+    }
+
+    fun setPocketPalToken(rawToken: String): Result<Unit> = synchronized(lock) {
+        val trimmed = rawToken.trim()
+        if (trimmed.isEmpty()) {
+            return deletePocketPalToken()
+        }
+        return writeSecretToFile(
+            pocketPalTokenFile,
+            trimmed,
+            "Failed to encrypt and save PocketPal token to Android Keystore.",
+        )
+    }
+
+    fun hasPocketPalToken(): Boolean = synchronized(lock) {
+        loadPocketPalToken().isSuccess
+    }
+
+    fun deletePocketPalToken(): Result<Unit> = synchronized(lock) {
+        runCatching {
+            if (pocketPalTokenFile.exists() && !pocketPalTokenFile.delete()) {
+                error("Could not delete encrypted PocketPal token file")
+            }
+            if (!vaultFile.exists()) {
+                val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                if (ks.containsAlias(KEY_ALIAS)) {
+                    ks.deleteEntry(KEY_ALIAS)
+                }
+            }
+        }.fold(
+            onSuccess = { Result.success(Unit) },
+            onFailure = {
+                Result.failure(IllegalStateException("Failed to remove the PocketPal token from Android Keystore."))
+            },
+        )
+    }
+
+    fun loadPocketPalToken(): Result<String> = synchronized(lock) {
+        readSecretFromFile(pocketPalTokenFile, MISSING_POCKETPAL_TOKEN_MSG)
+    }
+
+    private fun writeSecretToFile(targetFile: File, secret: String, errorMessage: String): Result<Unit> {
+        return runCatching {
+            val secretKey = getOrCreateSecretKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            val iv = cipher.iv
+            require(iv.isNotEmpty() && iv.size <= 32) { "Unexpected GCM IV size" }
+            val encrypted = cipher.doFinal(secret.encodeToByteArray())
+
+            val payload = ByteArray(1 + iv.size + encrypted.size)
+            payload[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, payload, 1, iv.size)
+            System.arraycopy(encrypted, 0, payload, 1 + iv.size, encrypted.size)
+
+            val parent = targetFile.parentFile
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs()
+            }
+            val tmpFile = File(parent, ".${targetFile.name}.tmp")
+            try {
+                FileOutputStream(tmpFile).use { fos ->
+                    fos.write(payload)
+                    fos.fd.sync()
+                }
+                if (!tmpFile.renameTo(targetFile)) {
+                    targetFile.writeBytes(payload)
+                    tmpFile.delete()
+                }
+            } finally {
+                if (tmpFile.exists()) {
+                    tmpFile.delete()
+                }
+            }
+        }.fold(
+            onSuccess = { Result.success(Unit) },
+            onFailure = { Result.failure(IllegalStateException(errorMessage)) },
+        )
+    }
+
+    private fun readSecretFromFile(targetFile: File, missingMessage: String): Result<String> {
+        if (!targetFile.exists()) {
+            return Result.failure(IllegalStateException(missingMessage))
         }
         return runCatching {
-            val bytes = vaultFile.readBytes()
+            val bytes = targetFile.readBytes()
             require(bytes.size > 16) { "Corrupt vault payload" }
             val ivSize = bytes[0].toInt() and 0xFF
             require(ivSize in 12..32 && bytes.size > 1 + ivSize) { "Invalid GCM IV header" }
@@ -119,12 +166,10 @@ class ApiKeyVault(context: Context) : ApiKeyProvider {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, entry.secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
             val plain = cipher.doFinal(cipherText).decodeToString().trim()
-            plain.ifEmpty { error("Blank key") }
+            plain.ifEmpty { error("Blank secret") }
         }.fold(
             onSuccess = { Result.success(it) },
-            onFailure = {
-                Result.failure(IllegalStateException(MISSING_KEY_MSG))
-            },
+            onFailure = { Result.failure(IllegalStateException(missingMessage)) },
         )
     }
 
@@ -153,8 +198,11 @@ class ApiKeyVault(context: Context) : ApiKeyProvider {
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
         private const val VAULT_FILE_NAME = "api_key_vault.bin"
+        private const val POCKETPAL_TOKEN_FILE_NAME = "pocketpal_token_vault.bin"
         private const val MIN_KEY_LENGTH = 12
         const val MISSING_KEY_MSG =
             "Gemini API key is not configured. Open Settings to save your key in Android Keystore."
+        const val MISSING_POCKETPAL_TOKEN_MSG =
+            "PocketPal AI bearer token is not configured."
     }
 }

@@ -21,8 +21,8 @@ import kotlin.math.min
 
 class GeminiClient(
     private val apiKeyProvider: ApiKeyProvider,
-) {
-    suspend fun expandField(request: ExpandFieldRequest): Result<ExpandFieldResponse> =
+) : AiBlueprintClient {
+    override suspend fun expandField(request: ExpandFieldRequest): Result<ExpandFieldResponse> =
         withContext(Dispatchers.IO) {
             val fieldName = request.fieldName.trim()
             if (fieldName.isEmpty()) {
@@ -90,7 +90,7 @@ class GeminiClient(
             )
         }
 
-    suspend fun generateBlueprints(context: ProjectContext): Result<BlueprintBundle> =
+    override suspend fun generateBlueprints(context: ProjectContext): Result<BlueprintBundle> =
         withContext(Dispatchers.IO) {
             if (context.appName.trim().isEmpty()) {
                 return@withContext Result.failure(

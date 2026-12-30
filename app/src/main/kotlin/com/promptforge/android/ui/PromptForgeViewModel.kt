@@ -6,12 +6,15 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.promptforge.android.data.AiBlueprintClient
 import com.promptforge.android.data.ApiKeyVault
 import com.promptforge.android.data.AppPreferences
 import com.promptforge.android.data.BlueprintExporter
 import com.promptforge.android.data.DraftStore
 import com.promptforge.android.data.GeminiClient
+import com.promptforge.android.data.PocketPalClient
 import com.promptforge.android.data.StitchZipParser
+import com.promptforge.android.domain.AiProvider
 import com.promptforge.android.domain.BlueprintBundle
 import com.promptforge.android.domain.BlueprintTab
 import com.promptforge.android.domain.ComplexityTier
@@ -67,6 +70,11 @@ data class PromptForgeUiState(
     val savedTreeUri: String? = null,
     val savedTreeLabel: String? = null,
     val keyConnected: Boolean = false,
+    val aiProvider: AiProvider = AiProvider.GEMINI,
+    val pocketPalBaseUrl: String = PocketPalClient.DEFAULT_BASE_URL,
+    val pocketPalModel: String = "",
+    val pocketPalTokenConfigured: Boolean = false,
+    val isTestingPocketPal: Boolean = false,
     val themePreset: ThemePreset = ThemePreset.PURPLE_GLASS,
     val glassBlurEnabled: Boolean = true,
     val tooltipMode: TooltipMode = TooltipMode.BEGINNER,
@@ -98,12 +106,27 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
     private val geminiClient = GeminiClient(apiKeyVault)
     private val draftStore = DraftStore(appContext)
     private val preferences = AppPreferences(appContext)
+    private val pocketPalClient = PocketPalClient(
+        baseUrlProvider = { _uiState.value.pocketPalBaseUrl },
+        modelProvider = { _uiState.value.pocketPalModel },
+        tokenProvider = { apiKeyVault.loadPocketPalToken().getOrNull() },
+    )
+
+    private fun activeAiClient(): AiBlueprintClient = when (_uiState.value.aiProvider) {
+        AiProvider.GEMINI -> geminiClient
+        AiProvider.POCKETPAL -> pocketPalClient
+    }
+
+    private fun activeProviderName(): String = _uiState.value.aiProvider.shortLabel
 
     private var autosaveJob: Job? = null
     private var bannerDismissJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         PromptForgeUiState(
+            aiProvider = preferences.aiProvider,
+            pocketPalBaseUrl = preferences.pocketPalBaseUrl,
+            pocketPalModel = preferences.pocketPalModel,
             themePreset = preferences.themePreset,
             glassBlurEnabled = preferences.glassBlurEnabled,
             tooltipMode = preferences.tooltipMode,
@@ -120,7 +143,9 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun hydrateVaultAndDrafts() {
         viewModelScope.launch {
-            val hasKey = withContext(Dispatchers.IO) { apiKeyVault.hasApiKey() }
+            val (hasKey, hasPocketPalToken) = withContext(Dispatchers.IO) {
+                apiKeyVault.hasApiKey() to apiKeyVault.hasPocketPalToken()
+            }
             val drafts = draftStore.listDrafts()
 
             _uiState.update { state ->
@@ -128,6 +153,7 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                     val latest = drafts.first()
                     state.copy(
                         keyConnected = hasKey,
+                        pocketPalTokenConfigured = hasPocketPalToken,
                         savedDrafts = drafts,
                         draftsHydrated = true,
                         activeDraftId = latest.id,
@@ -143,6 +169,7 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     state.copy(
                         keyConnected = hasKey,
+                        pocketPalTokenConfigured = hasPocketPalToken,
                         savedDrafts = drafts,
                         draftsHydrated = true,
                     )
@@ -296,6 +323,78 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                     onFinished(Result.failure(err))
                 },
             )
+        }
+    }
+
+    fun setAiProvider(provider: AiProvider) {
+        preferences.aiProvider = provider
+        _uiState.update { it.copy(aiProvider = provider) }
+        notify("Switched AI provider to ${provider.label}.")
+    }
+
+    fun savePocketPalConfig(
+        rawBaseUrl: String,
+        model: String,
+        optionalToken: String?,
+        onFinished: (Result<Unit>) -> Unit = {},
+    ) {
+        val normalizedUrl = PocketPalClient.normalizeBaseUrl(rawBaseUrl).getOrElse { err ->
+            onFinished(Result.failure(err))
+            return
+        }
+        val cleanModel = model.trim()
+        val tokenTrimmed = optionalToken?.trim()
+
+        viewModelScope.launch {
+            val tokenResult = if (!tokenTrimmed.isNullOrEmpty()) {
+                withContext(Dispatchers.IO) { apiKeyVault.setPocketPalToken(tokenTrimmed) }
+            } else {
+                Result.success(Unit)
+            }
+            tokenResult.fold(
+                onSuccess = {
+                    preferences.pocketPalBaseUrl = normalizedUrl
+                    preferences.pocketPalModel = cleanModel
+                    _uiState.update { state ->
+                        state.copy(
+                            pocketPalBaseUrl = normalizedUrl,
+                            pocketPalModel = cleanModel,
+                            pocketPalTokenConfigured = if (!tokenTrimmed.isNullOrEmpty()) true else state.pocketPalTokenConfigured,
+                        )
+                    }
+                    notify("Saved PocketPal AI local server settings.")
+                    onFinished(Result.success(Unit))
+                },
+                onFailure = { err ->
+                    onFinished(Result.failure(err))
+                },
+            )
+        }
+    }
+
+    fun removePocketPalToken(onFinished: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { apiKeyVault.deletePocketPalToken() }
+            result.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(pocketPalTokenConfigured = false) }
+                    notify("Removed PocketPal AI bearer token from Android Keystore.")
+                    onFinished(Result.success(Unit))
+                },
+                onFailure = { err ->
+                    onFinished(Result.failure(err))
+                },
+            )
+        }
+    }
+
+    fun testPocketPalConnection(rawBaseUrl: String, onFinished: (Result<String>) -> Unit = {}) {
+        if (_uiState.value.isTestingPocketPal) return
+        _uiState.update { it.copy(isTestingPocketPal = true) }
+        viewModelScope.launch {
+            val result = pocketPalClient.testConnection(rawBaseUrl)
+            _uiState.update { it.copy(isTestingPocketPal = false) }
+            onFinished(result)
         }
     }
 
@@ -465,10 +564,12 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
     fun generateAll() {
         val current = _uiState.value
         if (current.isGenerating) return
+        val providerLabel = activeProviderName()
+        val client = activeAiClient()
         _uiState.update { it.copy(isGenerating = true, banner = null) }
 
         viewModelScope.launch {
-            val result = geminiClient.generateBlueprints(current.context)
+            val result = client.generateBlueprints(current.context)
             result.fold(
                 onSuccess = { generated ->
                     _uiState.update { state ->
@@ -496,7 +597,7 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                         stitchSummary = latest.stitchSummary,
                         outputLabel = latest.savedTreeLabel,
                     )
-                    notify("Blueprints updated from Gemini and cached offline.")
+                    notify("Blueprints updated from $providerLabel and cached offline.")
                 },
                 onFailure = { err ->
                     _uiState.update { it.copy(isGenerating = false) }
@@ -509,10 +610,11 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
     fun expandField(field: ExpandableField, currentValue: String) {
         val state = _uiState.value
         if (state.expandingField != null) return
+        val client = activeAiClient()
         _uiState.update { it.copy(expandingField = field.wireName, banner = null) }
 
         viewModelScope.launch {
-            val result = geminiClient.expandField(
+            val result = client.expandField(
                 ExpandFieldRequest(
                     fieldName = field.wireName,
                     currentValue = currentValue,
@@ -587,11 +689,13 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
         val hasSelection = target.text.isNotBlank()
         val promptInput = if (hasSelection) target.text else fullContent
         val wireField = if (hasSelection) "$fileName (selected section)" else fileName
+        val providerLabel = activeProviderName()
+        val client = activeAiClient()
 
         _uiState.update { it.copy(expandingField = fileName, banner = null) }
 
         viewModelScope.launch {
-            val result = geminiClient.expandField(
+            val result = client.expandField(
                 ExpandFieldRequest(
                     fieldName = wireField,
                     currentValue = promptInput,
@@ -629,7 +733,7 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                         if (hasSelection) {
                             "Enhanced selected section in $fileName."
                         } else {
-                            "Regenerated $fileName via Gemini."
+                            "Regenerated $fileName via $providerLabel."
                         },
                     )
                     scheduleAutosave()

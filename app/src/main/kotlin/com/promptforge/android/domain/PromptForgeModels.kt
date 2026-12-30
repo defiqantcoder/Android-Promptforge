@@ -80,6 +80,16 @@ enum class TooltipMode(val id: String, val label: String) {
     }
 }
 
+enum class AiProvider(val id: String, val label: String, val shortLabel: String) {
+    GEMINI("gemini", "Gemini API", "Gemini"),
+    POCKETPAL("pocketpal", "PocketPal AI", "PocketPal");
+
+    companion object {
+        fun fromId(id: String?): AiProvider =
+            entries.firstOrNull { it.id == id } ?: GEMINI
+    }
+}
+
 data class ProjectContext(
     val appName: String,
     val appIdea: String,
