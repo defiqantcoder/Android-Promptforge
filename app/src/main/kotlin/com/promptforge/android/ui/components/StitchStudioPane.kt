@@ -13,10 +13,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,12 +30,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,8 +55,14 @@ import kotlinx.coroutines.delay
 fun StitchStudioPane(
     globalPrompt: String,
     screenPrompts: List<String>,
+    customDescription: String = "",
     importSummary: StitchZipSummary?,
     isParsingZip: Boolean,
+    isEnhancingStitch: Boolean = false,
+    isFleshingOutStitchDescription: Boolean = false,
+    onUpdateCustomDescription: (String) -> Unit = {},
+    onFleshOutCustomDescription: () -> Unit = {},
+    onEnhanceStitchPrompts: () -> Unit = {},
     onPickStitchZip: () -> Unit,
     onCopyText: (String, String) -> Unit,
     onOpenDesignTab: () -> Unit,
@@ -57,6 +72,27 @@ fun StitchStudioPane(
     val palette = LocalPromptForgePalette.current
     val openRows = remember { mutableStateMapOf(0 to true) }
     var copiedId by remember { mutableStateOf<String?>(null) }
+    var customSectionOpen by remember(customDescription.isNotBlank()) {
+        mutableStateOf(customDescription.isNotBlank())
+    }
+    val aiBusy = isEnhancingStitch || isFleshingOutStitchDescription
+
+    val descState = rememberTextFieldState(initialText = customDescription)
+    val latestDesc by rememberUpdatedState(customDescription)
+    val latestOnUpdateDesc by rememberUpdatedState(onUpdateCustomDescription)
+
+    LaunchedEffect(customDescription) {
+        if (descState.text.toString() != customDescription) {
+            descState.setTextAndPlaceCursorAtEnd(customDescription)
+        }
+    }
+    LaunchedEffect(descState) {
+        snapshotFlow { descState.text.toString() }.collect { current ->
+            if (current != latestDesc) {
+                latestOnUpdateDesc(current)
+            }
+        }
+    }
 
     LaunchedEffect(copiedId) {
         if (copiedId != null) {
@@ -111,10 +147,191 @@ fun StitchStudioPane(
                         }
                     }
                     Text(
-                        text = "Copy global tokens and sequential screen prompts into Google Stitch.",
+                        text = "Copy global tokens and sequential screen & menu prompts into Google Stitch.",
                         color = palette.darkOutline,
                         fontSize = 11.5.sp,
                     )
+                }
+
+                InfoTooltip(
+                    text = "AI Enhance all Stitch prompts for every screen & menu",
+                    beginnerTitle = "AI Enhance Stitch Prompts",
+                    beginnerText = "Uses your active AI provider to enrich the Global Token Prompt and generate detailed prompts for every screen, navigation menu, drawer, modal, and dialog needed for your app.",
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (aiBusy) palette.electricViolet.copy(alpha = 0.08f) else palette.grapeHover,
+                            )
+                            .border(
+                                1.dp,
+                                palette.electricViolet.copy(alpha = if (aiBusy) 0.22f else 0.50f),
+                                RoundedCornerShape(8.dp),
+                            )
+                            .clickable(enabled = !aiBusy, role = Role.Button, onClick = onEnhanceStitchPrompts)
+                            .padding(horizontal = 10.dp),
+                    ) {
+                        SparkSolidIcon(
+                            tint = if (aiBusy) palette.darkOutline else palette.darkPrimary,
+                            size = 12.dp,
+                        )
+                        Text(
+                            text = if (isEnhancingStitch) "Enhancing..." else "AI Enhance",
+                            color = if (aiBusy) palette.darkOutline else palette.darkOnSurface,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            // Optional User-Created Stitch Description + AI Flesh Out
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x800A0714))
+                    .border(1.dp, palette.subtleBorder, RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { customSectionOpen = !customSectionOpen },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = if (customSectionOpen) "▾" else "▸",
+                            color = if (customSectionOpen) palette.darkPrimary else palette.darkOutline,
+                            fontSize = 12.sp,
+                        )
+                        Text(
+                            text = "Custom Stitch Description (Optional)",
+                            color = palette.darkOnSurface,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.darkSurfaceContainer)
+                            .border(1.dp, palette.subtleBorder, RoundedCornerShape(999.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = if (customDescription.isBlank()) "Optional" else "Active",
+                            color = if (customDescription.isBlank()) palette.darkOutline else palette.mintStatus,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+
+                if (customSectionOpen) {
+                    Text(
+                        text = "Add custom screens, menus, visual style notes, or layout rules to steer Stitch generation.",
+                        color = palette.darkOutline,
+                        fontSize = 11.sp,
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 76.dp, max = 160.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xA6080610))
+                            .border(1.dp, palette.subtleBorder, RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                    ) {
+                        if (descState.text.isEmpty()) {
+                            Text(
+                                text = "e.g., Include a slide-out filter drawer, bottom quick-action sheet, dark glass cards, and an onboarding tour...",
+                                color = palette.darkOutline.copy(alpha = 0.72f),
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                        BasicTextField(
+                            state = descState,
+                            textStyle = TextStyle(
+                                color = palette.darkOnSurface,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            ),
+                            cursorBrush = SolidColor(palette.darkPrimary),
+                            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = 8),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (customDescription.isNotBlank()) {
+                            Text(
+                                text = "Clear",
+                                color = palette.darkOutline,
+                                fontSize = 11.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(enabled = !aiBusy) { onUpdateCustomDescription("") }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.size(1.dp))
+                        }
+
+                        val canFleshOut = customDescription.isNotBlank() && !aiBusy
+                        InfoTooltip(
+                            text = "Expand your custom notes into a detailed UI/menu brief",
+                            beginnerTitle = "AI Flesh Out Description",
+                            beginnerText = "Turns your brief notes into a structured UI specification with screens, menus, components, and states before generating Stitch prompts.",
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(
+                                        if (canFleshOut) palette.electricViolet.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f),
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (canFleshOut) palette.electricViolet.copy(alpha = 0.45f) else palette.subtleBorder,
+                                        RoundedCornerShape(7.dp),
+                                    )
+                                    .clickable(enabled = canFleshOut, role = Role.Button, onClick = onFleshOutCustomDescription)
+                                    .padding(horizontal = 10.dp),
+                            ) {
+                                SparkSolidIcon(
+                                    tint = if (canFleshOut) palette.darkPrimary else palette.darkOutline,
+                                    size = 11.dp,
+                                )
+                                Text(
+                                    text = if (isFleshingOutStitchDescription) "Fleshing Out..." else "AI Flesh Out",
+                                    color = if (canFleshOut) palette.darkOnSurface else palette.darkOutline,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

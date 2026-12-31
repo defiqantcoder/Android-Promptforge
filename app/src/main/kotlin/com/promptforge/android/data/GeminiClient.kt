@@ -4,6 +4,8 @@ import com.promptforge.android.domain.BlueprintBundle
 import com.promptforge.android.domain.ExpandFieldRequest
 import com.promptforge.android.domain.ExpandFieldResponse
 import com.promptforge.android.domain.ProjectContext
+import com.promptforge.android.domain.StitchPromptsRequest
+import com.promptforge.android.domain.StitchPromptsResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -103,7 +105,9 @@ class GeminiClient(
                 append("Generate a complete, cohesive AI-ready blueprint suite tailored strictly to ")
                 append("targetPlatform, primaryLanguage, secondaryLanguage, and complexityTier.\n")
                 append("Include a concise stack Pros/Cons trade-off table inside planMd, platform-adapted ")
-                append("storage/auth/IPC/packaging rules in specMd and AGENTS.md, and actionable phases in tasksMd.\n\n")
+                append("storage/auth/IPC/packaging rules in specMd and AGENTS.md, and actionable phases in tasksMd.\n")
+                append(buildStitchBlueprintInstructions())
+                append("\n\n")
                 append(formatContextBlock(context))
             }
 
@@ -138,6 +142,45 @@ class GeminiClient(
                     }
 
                     Result.success(bundle)
+                },
+                onFailure = { Result.failure(it) },
+            )
+        }
+
+    override suspend fun enhanceStitchPrompts(request: StitchPromptsRequest): Result<StitchPromptsResponse> =
+        withContext(Dispatchers.IO) {
+            if (request.context.appName.trim().isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Please enter an Application Name before enhancing Stitch prompts."),
+                )
+            }
+
+            val prompt = buildEnhanceStitchUserPrompt(request)
+
+            val rawResult = callGeminiStructured(
+                prompt = prompt,
+                temperature = 0.35,
+                responseSchema = stitchPromptsResponseSchema(),
+                readTimeoutMs = BLUEPRINTS_TIMEOUT_MS,
+            )
+
+            rawResult.fold(
+                onSuccess = { rawJson ->
+                    val parsed = runCatching {
+                        parseStitchPromptsPayload(rawJson)
+                    }.getOrElse {
+                        return@withContext Result.failure(
+                            IllegalStateException("Gemini returned malformed Stitch prompt JSON. Please try again."),
+                        )
+                    }
+
+                    if (parsed.stitchGlobalPrompt.isBlank() || parsed.stitchScreenPrompts.isEmpty()) {
+                        return@withContext Result.failure(
+                            IllegalStateException("Gemini returned incomplete Stitch prompts. Please try again."),
+                        )
+                    }
+
+                    Result.success(parsed)
                 },
                 onFailure = { Result.failure(it) },
             )
@@ -485,7 +528,10 @@ class GeminiClient(
                         "stitchGlobalPrompt",
                         JSONObject().apply {
                             put("type", "STRING")
-                            put("description", "Global Aesthetic Token Prompt for Google Stitch.")
+                            put(
+                                "description",
+                                "Detailed Global Aesthetic Token Prompt for Google Stitch specifying exact color hexes, surface/elevation hierarchy, border treatments, typography scale, corner radii, spacing grid, and navigation chrome.",
+                            )
                         },
                     )
                     put(
@@ -493,7 +539,10 @@ class GeminiClient(
                         JSONObject().apply {
                             put("type", "ARRAY")
                             put("items", JSONObject().put("type", "STRING"))
-                            put("description", "Sequential per-screen UI prompts for Google Stitch formatted as 'Screen Title — Description'.")
+                            put(
+                                "description",
+                                "Comprehensive list of detailed Google Stitch prompts covering EVERY screen, sub-screen, navigation menu, drawer/rail, overflow/context menu, modal sheet, and settings/dialog needed for the app, formatted as 'Screen or Menu Title — Detailed multi-part Stitch prompt'.",
+                            )
                         },
                     )
                 },
@@ -507,6 +556,99 @@ class GeminiClient(
                     .put("agentsMd")
                     .put("stitchGlobalPrompt")
                     .put("stitchScreenPrompts"),
+            )
+        }
+
+        internal fun buildStitchBlueprintInstructions(): String = buildString {
+            append("For stitchGlobalPrompt: define exact background/surface/accent/status color hexes, ")
+            append("glass/card border treatments, typography scale (display, UI, monospace), corner radii, ")
+            append("spacing grid, icon style, and platform-native navigation chrome.\n")
+            append("For stitchScreenPrompts: generate a comprehensive, detailed prompt for EVERY screen AND ")
+            append("every menu needed for this app (including onboarding/auth, main screens, detail/editor views, ")
+            append("navigation bar/drawer/rail, top bar & overflow/context menus, action sheets/modals, and settings/help dialogs). ")
+            append("Format each item as 'Screen or Menu Title — Detailed prompt' specifying layout zones, ")
+            append("exact UI controls & menu items, visual hierarchy, and empty/loading/error states.")
+        }
+
+        internal fun buildEnhanceStitchUserPrompt(request: StitchPromptsRequest): String = buildString {
+            append("You are PromptForge Stitch Studio, a principal UI/UX systems architect for Google Stitch.\n")
+            append("Flesh out and upgrade the Stitch prompt suite so it is production-ready, highly detailed, ")
+            append("and covers EVERY screen, sub-screen, navigation menu, drawer/rail, overflow/context menu, ")
+            append("modal bottom sheet, and settings/dialog needed for the application.\n\n")
+            append(buildStitchBlueprintInstructions())
+            append("\n\n")
+            append(formatContextBlock(request.context))
+            val custom = request.customDescription.trim()
+            if (custom.isNotEmpty()) {
+                append("\n\nUser's Custom Stitch Direction (MUST incorporate and expand):\n")
+                append(custom)
+            }
+            val existingGlobal = request.existingGlobalPrompt.trim()
+            if (existingGlobal.isNotEmpty()) {
+                append("\n\nCurrent Global Aesthetic Token Prompt (refine & enrich):\n")
+                append(existingGlobal)
+            }
+            if (request.existingScreenPrompts.isNotEmpty()) {
+                append("\n\nCurrent Screen & Menu Prompts (enrich existing ones and add any missing screens or menus):\n")
+                request.existingScreenPrompts.forEachIndexed { idx, item ->
+                    append("${idx + 1}. $item\n")
+                }
+            }
+        }
+
+        internal fun stitchPromptsResponseSchema(): JSONObject = JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().apply {
+                    put(
+                        "stitchGlobalPrompt",
+                        JSONObject().apply {
+                            put("type", "STRING")
+                            put(
+                                "description",
+                                "Detailed Global Aesthetic Token Prompt for Google Stitch specifying exact color hexes, surface/elevation hierarchy, border treatments, typography scale, corner radii, spacing grid, and navigation chrome.",
+                            )
+                        },
+                    )
+                    put(
+                        "stitchScreenPrompts",
+                        JSONObject().apply {
+                            put("type", "ARRAY")
+                            put("items", JSONObject().put("type", "STRING"))
+                            put(
+                                "description",
+                                "Comprehensive list of detailed Google Stitch prompts covering every screen and every menu needed for the app, formatted as 'Screen or Menu Title — Detailed Stitch prompt'.",
+                            )
+                        },
+                    )
+                },
+            )
+            put(
+                "required",
+                JSONArray()
+                    .put("stitchGlobalPrompt")
+                    .put("stitchScreenPrompts"),
+            )
+        }
+
+        internal fun parseStitchPromptsPayload(rawJson: String): StitchPromptsResponse {
+            val obj = JSONObject(rawJson)
+            val globalPrompt = obj.getString("stitchGlobalPrompt").trim()
+            val arr = obj.optJSONArray("stitchScreenPrompts")
+            val screenPrompts = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        if (!arr.isNull(i)) {
+                            val item = arr.getString(i).trim()
+                            if (item.isNotEmpty()) add(item)
+                        }
+                    }
+                }
+            }
+            return StitchPromptsResponse(
+                stitchGlobalPrompt = globalPrompt,
+                stitchScreenPrompts = screenPrompts,
             )
         }
     }

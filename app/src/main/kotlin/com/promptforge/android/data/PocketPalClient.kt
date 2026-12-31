@@ -4,6 +4,8 @@ import com.promptforge.android.domain.BlueprintBundle
 import com.promptforge.android.domain.ExpandFieldRequest
 import com.promptforge.android.domain.ExpandFieldResponse
 import com.promptforge.android.domain.ProjectContext
+import com.promptforge.android.domain.StitchPromptsRequest
+import com.promptforge.android.domain.StitchPromptsResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,6 +25,7 @@ import java.net.UnknownHostException
 interface AiBlueprintClient {
     suspend fun expandField(request: ExpandFieldRequest): Result<ExpandFieldResponse>
     suspend fun generateBlueprints(context: ProjectContext): Result<BlueprintBundle>
+    suspend fun enhanceStitchPrompts(request: StitchPromptsRequest): Result<StitchPromptsResponse>
 }
 
 /**
@@ -128,7 +131,9 @@ class PocketPalClient(
                 append("Generate a concise, cohesive AI-ready blueprint suite tailored strictly to ")
                 append("targetPlatform, primaryLanguage, secondaryLanguage, and complexityTier.\n")
                 append("Include a compact stack Pros/Cons table in planMd, platform storage/auth rules in specMd and AGENTS.md, ")
-                append("and Markdown checkboxes in tasksMd. Keep responses concise so they fit within 2048 tokens.\n\n")
+                append("and Markdown checkboxes in tasksMd.\n")
+                append(GeminiClient.buildStitchBlueprintInstructions())
+                append("\nKeep responses concise enough to fit within 2048 tokens.\n\n")
                 append(GeminiClient.formatContextBlock(context))
             }
 
@@ -164,6 +169,54 @@ class PocketPalClient(
                     }
 
                     Result.success(bundle)
+                },
+                onFailure = { Result.failure(it) },
+            )
+        }
+
+    override suspend fun enhanceStitchPrompts(request: StitchPromptsRequest): Result<StitchPromptsResponse> =
+        withContext(Dispatchers.IO) {
+            if (request.context.appName.trim().isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Please enter an Application Name before enhancing Stitch prompts."),
+                )
+            }
+
+            val systemPrompt = buildString {
+                append("You are PromptForge Stitch Studio, a principal UI/UX systems architect for Google Stitch. ")
+                append("Respond ONLY with valid JSON (no markdown fences, no commentary) containing these exact keys: ")
+                append("stitchGlobalPrompt (string), stitchScreenPrompts (array of strings).")
+            }
+
+            val userPrompt = GeminiClient.buildEnhanceStitchUserPrompt(request)
+
+            val rawResult = callChatCompletions(
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                temperature = 0.35,
+                maxTokens = BLUEPRINTS_MAX_TOKENS,
+                readTimeoutMs = BLUEPRINTS_TIMEOUT_MS,
+            )
+
+            rawResult.fold(
+                onSuccess = { rawJson ->
+                    val parsed = runCatching {
+                        GeminiClient.parseStitchPromptsPayload(rawJson)
+                    }.getOrElse {
+                        return@withContext Result.failure(
+                            IllegalStateException(
+                                "PocketPal AI returned malformed Stitch prompt JSON. Try again or use a larger model.",
+                            ),
+                        )
+                    }
+
+                    if (parsed.stitchGlobalPrompt.isBlank() || parsed.stitchScreenPrompts.isEmpty()) {
+                        return@withContext Result.failure(
+                            IllegalStateException("PocketPal AI returned incomplete Stitch prompts. Please try again."),
+                        )
+                    }
+
+                    Result.success(parsed)
                 },
                 onFailure = { Result.failure(it) },
             )

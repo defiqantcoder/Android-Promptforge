@@ -1,0 +1,47 @@
+name: Kotlin Quality & Static Analysis
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ktlint:
+    name: Kotlin Style & Static Analysis (ktlint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install ktlint CLI
+        run: |
+          curl -sSLO https://github.com/pinterest/ktlint/releases/download/1.5.0/ktlint
+          chmod +x ktlint
+          sudo mv ktlint /usr/local/bin/ktlint
+
+      - name: Run ktlint on Kotlin sources
+        run: ktlint --android "app/src/**/*.kt" --reporter=plain --reporter=sarif,output=ktlint-report.sarif
+        continue-on-error: true
+
+      - name: Upload ktlint report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ktlint-report
+          path: ktlint-report.sarif
+          retention-days: 7

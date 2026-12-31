@@ -133,6 +133,18 @@ data class FieldDiff(
     val rationale: String? = null,
 )
 
+data class StitchPromptsRequest(
+    val context: ProjectContext,
+    val customDescription: String = "",
+    val existingGlobalPrompt: String = "",
+    val existingScreenPrompts: List<String> = emptyList(),
+)
+
+data class StitchPromptsResponse(
+    val stitchGlobalPrompt: String,
+    val stitchScreenPrompts: List<String>,
+)
+
 data class BlueprintBundle(
     val specMd: String,
     val planMd: String,

@@ -2,6 +2,7 @@ package com.promptforge.android.data
 
 import com.promptforge.android.domain.ComplexityTier
 import com.promptforge.android.domain.ProjectContext
+import com.promptforge.android.domain.StitchPromptsRequest
 import com.promptforge.android.domain.TargetPlatform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -98,5 +99,49 @@ class GeminiClientTest {
         val bundle = PromptForgeJson.decodeBlueprintBundle(bpRaw)
         assertEquals("# Spec", bundle.specMd)
         assertEquals(1, bundle.stitchScreenPrompts.size)
+    }
+
+    @Test
+    fun stitchPromptsSchemaAndPayloadIncludeScreensAndMenus() {
+        val schema = GeminiClient.stitchPromptsResponseSchema()
+        val reqArr = schema.getJSONArray("required")
+        val req = (0 until reqArr.length()).map { reqArr.getString(it) }
+        assertTrue(req.containsAll(listOf("stitchGlobalPrompt", "stitchScreenPrompts")))
+
+        val ctx = ProjectContext(
+            appName = "TaskFlow",
+            appIdea = "Collaborative sprint board",
+            targetPlatform = TargetPlatform.ANDROID,
+            primaryLanguage = "Kotlin",
+            complexityTier = ComplexityTier.BALANCED,
+            authSecurity = "Android Keystore",
+        )
+        val prompt = GeminiClient.buildEnhanceStitchUserPrompt(
+            StitchPromptsRequest(
+                context = ctx,
+                customDescription = "Include a slide-out filter drawer and quick-add FAB menu.",
+                existingGlobalPrompt = "Dark glass theme",
+                existingScreenPrompts = listOf("Board Screen — Kanban columns"),
+            ),
+        )
+        assertTrue(prompt.contains("EVERY screen"))
+        assertTrue(prompt.contains("menu"))
+        assertTrue(prompt.contains("slide-out filter drawer"))
+        assertTrue(prompt.contains("Dark glass theme"))
+        assertTrue(prompt.contains("Board Screen — Kanban columns"))
+
+        val parsed = GeminiClient.parseStitchPromptsPayload(
+            """
+            {
+              "stitchGlobalPrompt": "Theme: #0F0C1B Purple Glass",
+              "stitchScreenPrompts": [
+                "Home Screen — Primary feed",
+                "Overflow Menu — Quick actions"
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertEquals("Theme: #0F0C1B Purple Glass", parsed.stitchGlobalPrompt)
+        assertEquals(2, parsed.stitchScreenPrompts.size)
     }
 }

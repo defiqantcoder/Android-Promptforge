@@ -29,6 +29,7 @@ import com.promptforge.android.domain.SaveBlueprintsResult
 import com.promptforge.android.domain.SaveDraftInput
 import com.promptforge.android.domain.SavedProjectDraft
 import com.promptforge.android.domain.StackMetadata
+import com.promptforge.android.domain.StitchPromptsRequest
 import com.promptforge.android.domain.StitchZipSummary
 import com.promptforge.android.domain.TargetPlatform
 import com.promptforge.android.domain.ThemePreset
@@ -88,6 +89,9 @@ data class PromptForgeUiState(
     val isGenerating: Boolean = false,
     val isParsingZip: Boolean = false,
     val expandingField: String? = null,
+    val stitchCustomDescription: String = "",
+    val isEnhancingStitch: Boolean = false,
+    val isFleshingOutStitchDescription: Boolean = false,
     val banner: UiBanner? = null,
     val lastExportResult: SaveBlueprintsResult? = null,
     internal val undoStack: List<WorkspaceSnapshot> = emptyList(),
@@ -741,6 +745,103 @@ class PromptForgeViewModel(application: Application) : AndroidViewModel(applicat
                 onFailure = { err ->
                     _uiState.update { it.copy(expandingField = null) }
                     notify(err.message ?: "Failed to enhance $fileName.", BannerKind.ERROR)
+                },
+            )
+        }
+    }
+
+    // =========================================================================
+    // Stitch Studio Prompt Enhancement & Custom Description Flesh-Out
+    // =========================================================================
+
+    fun updateStitchCustomDescription(description: String) {
+        _uiState.update { it.copy(stitchCustomDescription = description) }
+    }
+
+    fun fleshOutStitchDescription() {
+        val state = _uiState.value
+        if (state.isFleshingOutStitchDescription || state.isEnhancingStitch || state.isGenerating) return
+        val currentDesc = state.stitchCustomDescription.trim()
+        if (currentDesc.isEmpty()) {
+            notify("Enter a short Stitch UI description first, then tap AI Flesh Out.", BannerKind.ERROR)
+            return
+        }
+
+        val providerLabel = activeProviderName()
+        val client = activeAiClient()
+        _uiState.update { it.copy(isFleshingOutStitchDescription = true, banner = null) }
+
+        viewModelScope.launch {
+            val result = client.expandField(
+                ExpandFieldRequest(
+                    fieldName = "Stitch Studio Custom UI & Screen/Menu Description (flesh out into detailed screens, navigation menus, dialogs, visual hierarchy, and interaction states for Google Stitch)",
+                    currentValue = currentDesc,
+                    context = state.context,
+                ),
+            )
+            result.fold(
+                onSuccess = { response ->
+                    _uiState.update { s ->
+                        s.copy(
+                            isFleshingOutStitchDescription = false,
+                            stitchCustomDescription = response.expandedText,
+                        )
+                    }
+                    notify("Fleshed out custom Stitch description via $providerLabel.")
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isFleshingOutStitchDescription = false) }
+                    notify(err.message ?: "Failed to flesh out Stitch description.", BannerKind.ERROR)
+                },
+            )
+        }
+    }
+
+    fun enhanceStitchPrompts() {
+        val state = _uiState.value
+        if (state.isEnhancingStitch || state.isFleshingOutStitchDescription || state.isGenerating) return
+
+        val providerLabel = activeProviderName()
+        val client = activeAiClient()
+        _uiState.update { it.copy(isEnhancingStitch = true, banner = null) }
+
+        viewModelScope.launch {
+            val result = client.enhanceStitchPrompts(
+                StitchPromptsRequest(
+                    context = state.context,
+                    customDescription = state.stitchCustomDescription,
+                    existingGlobalPrompt = state.blueprints.stitchGlobalPrompt,
+                    existingScreenPrompts = state.blueprints.stitchScreenPrompts,
+                ),
+            )
+            result.fold(
+                onSuccess = { response ->
+                    _uiState.update { s ->
+                        val updatedBlueprints = s.blueprints.copy(
+                            stitchGlobalPrompt = response.stitchGlobalPrompt,
+                            stitchScreenPrompts = response.stitchScreenPrompts,
+                        )
+                        pushUndoSnapshot(s).copy(
+                            isEnhancingStitch = false,
+                            previousBlueprints = s.blueprints,
+                            blueprints = updatedBlueprints,
+                        )
+                    }
+                    val latest = _uiState.value
+                    persistDraftImmediately(
+                        draftId = latest.activeDraftId,
+                        context = latest.context,
+                        blueprints = latest.blueprints,
+                        stitchSummary = latest.stitchSummary,
+                        outputLabel = latest.savedTreeLabel,
+                    )
+                    notify(
+                        "Enhanced Stitch prompts (${response.stitchScreenPrompts.size} screens & menus) via $providerLabel.",
+                    )
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isEnhancingStitch = false) }
+                    notify(err.message ?: "Failed to enhance Stitch prompts.", BannerKind.ERROR)
                 },
             )
         }

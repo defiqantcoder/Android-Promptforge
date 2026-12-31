@@ -1,0 +1,19 @@
+language: "en-US"
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  auto_review:
+    enabled: true
+    drafts: false
+    ignore_title_keywords:
+      - "WIP"
+      - "DO NOT MERGE"
+  path_filters:
+    - "!**/build/**"
+    - "!**/*.apk"
+    - "!**/*.aab"
+    - "!**/*.jks"
+    - "!**/*.keystore"
+chat:
+  auto_reply: true
