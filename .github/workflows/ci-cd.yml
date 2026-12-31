@@ -29,8 +29,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -43,7 +45,7 @@ jobs:
 
       - name: Upload test & lint reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-and-lint-reports
           path: |
@@ -55,6 +57,9 @@ jobs:
     name: Build Debug & Release APKs
     needs: lint-and-test
     runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.signing-check.outputs.signed }}
+      artifact_name: ${{ steps.signing-check.outputs.artifact_name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -65,19 +70,49 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Check signing secret availability
+        id: signing-check
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/promptforge-release.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            echo "KEYSTORE_FILE=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=promptforge-android-apks-signed" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=promptforge-android-apks-unsigned" >> "$GITHUB_OUTPUT"
+            echo "::notice::Signing secrets not configured; release APK artifact will be uploaded explicitly labeled as unsigned and GitHub Release publishing will be skipped."
+          fi
+
       - name: Assemble Debug & Release APKs
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleDebug assembleRelease --stacktrace
 
+      - name: Cleanup decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/promptforge-release.jks"
+
       - name: Upload APK artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: promptforge-android-apks
+          name: ${{ steps.signing-check.outputs.artifact_name }}
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/release/*.apk
@@ -106,16 +141,16 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-artifacts.outputs.signed == 'true'
     needs: [lint-and-test, build-artifacts, security-hygiene]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download APK artifacts
-        uses: actions/download-artifact@v4
+      - name: Download signed APK artifacts
+        uses: actions/download-artifact@v8
         with:
-          name: promptforge-android-apks
+          name: ${{ needs.build-artifacts.outputs.artifact_name }}
           path: release-apks
 
       - name: Create GitHub Release
@@ -126,22 +161,36 @@ jobs:
 
   pr-summary:
     name: PR Verification Summary
-    if: github.event_name == 'pull_request'
+    if: always() && github.event_name == 'pull_request'
     needs: [lint-and-test, build-artifacts, security-hygiene]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
       pull-requests: write
     steps:
       - name: Post PR summary
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
+        env:
+          LINT_TEST_RESULT: ${{ needs.lint-and-test.result }}
+          BUILD_RESULT: ${{ needs.build-artifacts.result }}
+          BUILD_SIGNED: ${{ needs.build-artifacts.outputs.signed }}
+          SECURITY_RESULT: ${{ needs.security-hygiene.result }}
         with:
           script: |
+            const fmt = (status) => {
+              switch (status) {
+                case "success": return "Passed";
+                case "failure": return "Failed";
+                case "cancelled": return "Cancelled";
+                case "skipped": return "Skipped";
+                default: return status || "Unknown";
+              }
+            };
+            const signingNote = process.env.BUILD_SIGNED === "true" ? " (signed)" : " (unsigned)";
             const body = [
               "### Android PromptForge CI/CD Summary",
-              "- **lint-and-test:** `./gradlew testDebugUnitTest` & `./gradlew lintDebug` — Passed",
-              "- **build-artifacts:** `./gradlew assembleDebug assembleRelease` — Passed",
-              "- **security-hygiene:** Secret, keystore & `.env` scan — Passed"
+              `- **lint-and-test:** \`./gradlew testDebugUnitTest\` & \`./gradlew lintDebug\` — ${fmt(process.env.LINT_TEST_RESULT)}`,
+              `- **build-artifacts:** \`./gradlew assembleDebug assembleRelease\`${signingNote} — ${fmt(process.env.BUILD_RESULT)}`,
+              `- **security-hygiene:** Secret, keystore & \`.env\` scan — ${fmt(process.env.SECURITY_RESULT)}`
             ].join("\n");
             await github.rest.issues.createComment({
               owner: context.repo.owner,

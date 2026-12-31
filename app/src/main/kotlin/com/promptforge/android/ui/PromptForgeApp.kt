@@ -45,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.promptforge.android.data.BlueprintExporter
 import com.promptforge.android.data.DraftStore
+import com.promptforge.android.domain.AiProvider
 import com.promptforge.android.domain.BlueprintTab
 import com.promptforge.android.domain.ComplexityTier
 import com.promptforge.android.domain.EnhanceSelectionTarget
@@ -177,8 +178,12 @@ fun PromptForgeApp(
             onDismissOnboarding = viewModel::dismissOnboarding,
             onChangeTheme = viewModel::setThemePreset,
             onToggleGlassBlur = viewModel::toggleGlassBlur,
+            onSetAiProvider = viewModel::setAiProvider,
             onSaveApiKey = viewModel::saveApiKey,
             onRemoveApiKey = viewModel::removeApiKey,
+            onSavePocketPalConfig = viewModel::savePocketPalConfig,
+            onRemovePocketPalToken = viewModel::removePocketPalToken,
+            onTestPocketPalConnection = viewModel::testPocketPalConnection,
             onSaveToFolder = viewModel::saveBlueprintsToFolder,
             onLoadDraft = viewModel::loadDraft,
             onDeleteDraft = viewModel::deleteDraft,
@@ -227,8 +232,12 @@ fun PromptForgeWorkstationContent(
     onDismissOnboarding: () -> Unit,
     onChangeTheme: (ThemePreset) -> Unit,
     onToggleGlassBlur: () -> Unit,
+    onSetAiProvider: (AiProvider) -> Unit = {},
     onSaveApiKey: (String, (Result<Unit>) -> Unit) -> Unit,
     onRemoveApiKey: ((Result<Unit>) -> Unit) -> Unit,
+    onSavePocketPalConfig: (String, String, String?, (Result<Unit>) -> Unit) -> Unit = { _, _, _, _ -> },
+    onRemovePocketPalToken: ((Result<Unit>) -> Unit) -> Unit = {},
+    onTestPocketPalConnection: (String, (Result<String>) -> Unit) -> Unit = { _, _ -> },
     onSaveToFolder: (List<String>, Boolean, Boolean, (Result<SaveBlueprintsResult>) -> Unit) -> Unit,
     onLoadDraft: (SavedProjectDraft) -> Unit,
     onDeleteDraft: (String) -> Unit,
@@ -275,6 +284,7 @@ fun PromptForgeWorkstationContent(
         Column(modifier = Modifier.fillMaxSize()) {
             TopWorkspaceBar(
                 hasApiKey = state.keyConnected,
+                aiProvider = state.aiProvider,
                 workspaceName = state.workspaceDisplayName,
                 draftCount = state.savedDrafts.size,
                 canUndo = state.canUndo,
@@ -465,14 +475,23 @@ fun PromptForgeWorkstationContent(
         if (state.settingsOpen) {
             SettingsDialog(
                 hasApiKey = state.keyConnected,
+                aiProvider = state.aiProvider,
+                pocketPalBaseUrl = state.pocketPalBaseUrl,
+                pocketPalModel = state.pocketPalModel,
+                pocketPalTokenConfigured = state.pocketPalTokenConfigured,
+                isTestingPocketPal = state.isTestingPocketPal,
                 themePreset = state.themePreset,
                 glassBlurEnabled = state.glassBlurEnabled,
                 tooltipMode = state.tooltipMode,
                 onChangeTheme = onChangeTheme,
                 onToggleGlassBlur = onToggleGlassBlur,
                 onSetTooltipMode = onSetTooltipMode,
+                onSetAiProvider = onSetAiProvider,
                 onSaveApiKey = onSaveApiKey,
                 onRemoveApiKey = onRemoveApiKey,
+                onSavePocketPalConfig = onSavePocketPalConfig,
+                onRemovePocketPalToken = onRemovePocketPalToken,
+                onTestPocketPalConnection = onTestPocketPalConnection,
                 onDismiss = { onSetSettingsOpen(false) },
             )
         }

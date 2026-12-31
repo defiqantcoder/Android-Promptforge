@@ -1,6 +1,6 @@
 # PromptForge (Android — Kotlin + Jetpack Compose)
 
-Native Kotlin + Jetpack Compose Material 3 port of **PromptForge**, preserving the `#0F0C1B` **Purple Glass** workstation aesthetic, Android Keystore secret encryption, structured Gemini 2.5 Flash blueprint generation, in-memory Google Stitch `.zip` token extraction, and offline 20-draft persistence.
+Native Kotlin + Jetpack Compose Material 3 port of **PromptForge**, preserving the `#0F0C1B` **Purple Glass** workstation aesthetic, Android Keystore secret encryption, structured Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`) blueprint generation, in-memory Google Stitch `.zip` token extraction, and offline 20-draft persistence.
 
 ## Architecture & Package Layout
 
@@ -9,8 +9,9 @@ Native Kotlin + Jetpack Compose Material 3 port of **PromptForge**, preserving t
   - `StackMetadata.kt` — 5-language stack catalog (`Rust`, `Python`, `TypeScript / React`, `Kotlin`, `C# / .NET`), Pros/Cons trade-off matrix, 4-platform delta notes, and Stitch manifest sync helpers.
   - `DiffEngine.kt` — Pure AI diff review (`applyAcceptDiff`, `applyRevertDiff`) and range-safe Markdown section enhancement (`applySectionReplacement`).
 - `com.promptforge.android.data`
-  - `ApiKeyVault.kt` — Hardware-backed **Android Keystore** (`AES/GCM/NoPadding`, 256-bit) storing encrypted ciphertext inside `noBackupFilesDir/api_key_vault.bin`. The raw Gemini API key is never exposed to UI state, `SharedPreferences`, backups, or logs.
-  - `GeminiClient.kt` — Structured JSON client targeting `gemini-2.5-flash:generateContent` via `x-goog-api-key` header with exponential backoff, `Retry-After` handling, and `AIza...` / `key=...` error redaction.
+  - `ApiKeyVault.kt` — Hardware-backed **Android Keystore** (`AES/GCM/NoPadding`, 256-bit) storing encrypted ciphertext inside `noBackupFilesDir/api_key_vault.bin` (plus optional encrypted PocketPal bearer token in `pocketpal_token_vault.bin`). Raw secrets are never exposed to UI state, `SharedPreferences`, backups, or logs.
+  - `GeminiClient.kt` — Structured JSON client targeting `gemini-3.5-flash-lite:generateContent` via `x-goog-api-key` header with exponential backoff, `Retry-After` handling, and `AIza...` / `key=...` error redaction.
+  - `PocketPalClient.kt` — Optional on-device AI backend targeting PocketPal AI's OpenAI-compatible local HTTP server (`GET /v1/models`, `POST /v1/chat/completions`, default `http://127.0.0.1:8080`, loopback cleartext only via `network_security_config.xml`).
   - `StitchZipParser.kt` — Zero-temp-file in-memory `.zip` parser (`ZipInputStream` over bounded memory buffers) extracting hex color swatches, CSS token names, fonts, radii, spacing scales, and HTML screen manifests into `design.md`.
   - `DraftStore.kt` & `BlueprintExporter.kt` — Atomic 20-draft JSON store (`drafts_v1.json` + `.bak` recovery + corrupt quarantine) and Android Storage Access Framework (`DocumentFile`) folder/ZIP/Share exporters.
 - `com.promptforge.android.ui`
@@ -22,8 +23,7 @@ Native Kotlin + Jetpack Compose Material 3 port of **PromptForge**, preserving t
 ## Build & Verify
 
 ```powershell
-# From the android/ directory:
-.\gradlew.bat testDebugUnitTest assembleDebug
+.\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 ```
 
 Output debug APK: `app/build/outputs/apk/debug/app-debug.apk`

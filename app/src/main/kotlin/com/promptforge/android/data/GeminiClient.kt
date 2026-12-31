@@ -4,6 +4,7 @@ import com.promptforge.android.domain.BlueprintBundle
 import com.promptforge.android.domain.ExpandFieldRequest
 import com.promptforge.android.domain.ExpandFieldResponse
 import com.promptforge.android.domain.ProjectContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -20,8 +21,8 @@ import kotlin.math.min
 
 class GeminiClient(
     private val apiKeyProvider: ApiKeyProvider,
-) {
-    suspend fun expandField(request: ExpandFieldRequest): Result<ExpandFieldResponse> =
+) : AiBlueprintClient {
+    override suspend fun expandField(request: ExpandFieldRequest): Result<ExpandFieldResponse> =
         withContext(Dispatchers.IO) {
             val fieldName = request.fieldName.trim()
             if (fieldName.isEmpty()) {
@@ -89,7 +90,7 @@ class GeminiClient(
             )
         }
 
-    suspend fun generateBlueprints(context: ProjectContext): Result<BlueprintBundle> =
+    override suspend fun generateBlueprints(context: ProjectContext): Result<BlueprintBundle> =
         withContext(Dispatchers.IO) {
             if (context.appName.trim().isEmpty()) {
                 return@withContext Result.failure(
@@ -229,6 +230,8 @@ class GeminiClient(
                     continue
                 }
                 return Result.failure(IllegalStateException(mapNetworkError(err, apiKey)))
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 return Result.failure(
                     IllegalStateException(
@@ -254,8 +257,9 @@ class GeminiClient(
     )
 
     companion object {
-        private const val GEMINI_ENDPOINT =
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+        const val GEMINI_MODEL = "gemini-3.5-flash-lite"
+        internal const val GEMINI_ENDPOINT =
+            "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent"
 
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val EXPAND_TIMEOUT_MS = 35_000

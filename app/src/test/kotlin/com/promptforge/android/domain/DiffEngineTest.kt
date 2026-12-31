@@ -110,6 +110,18 @@ class DiffEngineTest {
     }
 
     @Test
+    fun applySectionReplacement_rejectsPartialRange() {
+        val doc = "## Notes\n- Bullet\n"
+        val res = DiffEngine.applySectionReplacement(
+            fullContent = doc,
+            target = EnhanceSelectionTarget(text = "- Bullet", startIndex = 9, endIndex = null),
+            replacement = "- Updated",
+        )
+        assertNotNull(res.error)
+        assertEquals(doc, res.content)
+    }
+
+    @Test
     fun syncStitchScreensIntoTasks_appendsAndReplacesManifestCleanly() {
         val summary = StitchZipSummary(
             zipName = "export.zip",

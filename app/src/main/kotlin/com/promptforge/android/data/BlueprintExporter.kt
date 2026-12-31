@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import com.promptforge.android.domain.AiProvider
 import com.promptforge.android.domain.BlueprintBundle
 import com.promptforge.android.domain.SaveBlueprintsResult
 import com.promptforge.android.domain.ThemePreset
@@ -239,6 +240,20 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_TREE_LABEL, null)?.takeIf { it.isNotBlank() }
         set(value) = prefs.edit().putString(KEY_TREE_LABEL, value).apply()
 
+    var aiProvider: AiProvider
+        get() = AiProvider.fromId(prefs.getString(KEY_AI_PROVIDER, AiProvider.GEMINI.id))
+        set(value) = prefs.edit().putString(KEY_AI_PROVIDER, value.id).apply()
+
+    var pocketPalBaseUrl: String
+        get() = prefs.getString(KEY_POCKETPAL_BASE_URL, PocketPalClient.DEFAULT_BASE_URL)
+            ?.takeIf { it.isNotBlank() }
+            ?: PocketPalClient.DEFAULT_BASE_URL
+        set(value) = prefs.edit().putString(KEY_POCKETPAL_BASE_URL, value.trim()).apply()
+
+    var pocketPalModel: String
+        get() = prefs.getString(KEY_POCKETPAL_MODEL, "")?.trim().orEmpty()
+        set(value) = prefs.edit().putString(KEY_POCKETPAL_MODEL, value.trim()).apply()
+
     companion object {
         private const val PREFS_NAME = "promptforge_ui_prefs_v1"
         private const val KEY_THEME = "theme_preset"
@@ -247,5 +262,8 @@ class AppPreferences(context: Context) {
         private const val KEY_ONBOARDED = "onboarded"
         private const val KEY_TREE_URI = "saved_tree_uri"
         private const val KEY_TREE_LABEL = "saved_tree_label"
+        private const val KEY_AI_PROVIDER = "ai_provider"
+        private const val KEY_POCKETPAL_BASE_URL = "pocketpal_base_url"
+        private const val KEY_POCKETPAL_MODEL = "pocketpal_model"
     }
 }
