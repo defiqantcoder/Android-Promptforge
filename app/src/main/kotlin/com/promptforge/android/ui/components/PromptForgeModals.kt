@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.promptforge.android.data.DraftStore
+import com.promptforge.android.data.PocketPalClient
+import com.promptforge.android.domain.AiProvider
 import com.promptforge.android.domain.BlueprintBundle
 import com.promptforge.android.domain.ComplexityTier
 import com.promptforge.android.domain.SaveBlueprintsResult
@@ -351,20 +353,33 @@ private fun StepBadge(
 @Composable
 fun SettingsDialog(
     hasApiKey: Boolean,
+    aiProvider: AiProvider = AiProvider.GEMINI,
+    pocketPalBaseUrl: String = PocketPalClient.DEFAULT_BASE_URL,
+    pocketPalModel: String = "",
+    pocketPalTokenConfigured: Boolean = false,
+    isTestingPocketPal: Boolean = false,
     themePreset: ThemePreset,
     glassBlurEnabled: Boolean,
     tooltipMode: TooltipMode,
     onChangeTheme: (ThemePreset) -> Unit,
     onToggleGlassBlur: () -> Unit,
     onSetTooltipMode: (TooltipMode) -> Unit,
+    onSetAiProvider: (AiProvider) -> Unit = {},
     onSaveApiKey: (String, (Result<Unit>) -> Unit) -> Unit,
     onRemoveApiKey: ((Result<Unit>) -> Unit) -> Unit,
+    onSavePocketPalConfig: (String, String, String?, (Result<Unit>) -> Unit) -> Unit = { _, _, _, _ -> },
+    onRemovePocketPalToken: ((Result<Unit>) -> Unit) -> Unit = {},
+    onTestPocketPalConnection: (String, (Result<String>) -> Unit) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val palette = LocalPromptForgePalette.current
     val draftKeyState = rememberTextFieldState()
+    val pocketPalUrlState = rememberTextFieldState(initialText = pocketPalBaseUrl)
+    val pocketPalModelState = rememberTextFieldState(initialText = pocketPalModel)
+    val pocketPalTokenState = rememberTextFieldState()
     var busy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var pocketPalStatusMsg by remember { mutableStateOf<String?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -401,13 +416,13 @@ fun SettingsDialog(
                     }
                     Column {
                         Text(
-                            text = "Settings & API Key Vault",
+                            text = "Settings & AI Provider",
                             color = palette.darkOnSurface,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Android Keystore • Appearance • Tooltips",
+                            text = "Gemini • PocketPal AI • Appearance • Tooltips",
                             color = palette.darkOnSurfaceVariant,
                             fontSize = 11.5.sp,
                         )
@@ -570,8 +585,9 @@ fun SettingsDialog(
                 }
             }
 
-            // Security assurance banner
-            Box(
+            // AI Provider Switcher
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
@@ -579,125 +595,443 @@ fun SettingsDialog(
                     .border(1.dp, palette.darkOutlineVariant, RoundedCornerShape(10.dp))
                     .padding(12.dp),
             ) {
-                Text(
-                    text = "Your Gemini API key is encrypted directly inside Android Keystore (AES-256-GCM). It is never exposed to UI state, logged, or backed up.",
-                    color = palette.mintStatus,
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = if (hasApiKey) "Replace Gemini API Key" else "Gemini API Key",
-                    color = palette.darkOnSurface,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                MaskedKeyInput(
-                    state = draftKeyState,
-                    placeholder = "Paste your Gemini API key...",
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            errorMsg?.let { err -> ErrorNoticeBox(text = err) }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (hasApiKey) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(palette.darkSurfaceLow)
-                            .border(1.dp, palette.darkOutlineVariant, RoundedCornerShape(8.dp))
-                            .clickable(enabled = !busy, role = Role.Button) {
-                                busy = true
-                                errorMsg = null
-                                onRemoveApiKey { res ->
-                                    busy = false
-                                    draftKeyState.clearText()
-                                    res.onFailure { err -> errorMsg = err.message ?: "Failed to remove key." }
-                                }
-                            }
-                            .padding(horizontal = 12.dp),
-                    ) {
-                        Text(
-                            text = "Remove Key",
-                            color = palette.darkError,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                } else {
+                Column {
                     Text(
-                        text = "No key stored",
-                        color = palette.amberWarning,
-                        fontSize = 11.5.sp,
+                        text = "AI Backend Provider",
+                        color = palette.darkOnSurface,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = if (aiProvider == AiProvider.POCKETPAL) {
+                            "Uses your local on-device PocketPal AI OpenAI-compatible server"
+                        } else {
+                            "Uses cloud Gemini API with Keystore-encrypted API key"
+                        },
+                        color = palette.darkOnSurfaceVariant,
+                        fontSize = 11.sp,
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(palette.darkSurfaceLow)
-                            .border(1.dp, palette.darkOutlineVariant, RoundedCornerShape(8.dp))
-                            .clickable(enabled = !busy, role = Role.Button, onClick = onDismiss)
-                            .padding(horizontal = 12.dp),
-                    ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    AiProvider.entries.forEach { provider ->
+                        val selected = aiProvider == provider
+                        InfoTooltip(
+                            text = if (provider == AiProvider.GEMINI) {
+                                "Cloud Gemini 3.5 Flash-Lite via Android Keystore API key"
+                            } else {
+                                "Local PocketPal AI server (127.0.0.1 OpenAI-compatible API)"
+                            },
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) palette.grapeHover else palette.darkBackground)
+                                    .border(
+                                        1.dp,
+                                        if (selected) palette.electricViolet else palette.darkOutlineVariant,
+                                        RoundedCornerShape(8.dp),
+                                    )
+                                    .clickable(role = Role.RadioButton) {
+                                        errorMsg = null
+                                        pocketPalStatusMsg = null
+                                        onSetAiProvider(provider)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                            ) {
+                                Text(
+                                    text = provider.label,
+                                    color = if (selected) Color.White else palette.darkOnSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (aiProvider == AiProvider.GEMINI) {
+                // Security assurance banner
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.darkSurfaceLow)
+                        .border(1.dp, palette.darkOutlineVariant, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = "Your Gemini API key is encrypted directly inside Android Keystore (AES-256-GCM). It is never exposed to UI state, logged, or backed up.",
+                        color = palette.mintStatus,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (hasApiKey) "Replace Gemini API Key" else "Gemini API Key",
+                        color = palette.darkOnSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    MaskedKeyInput(
+                        state = draftKeyState,
+                        placeholder = "Paste your Gemini API key...",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                errorMsg?.let { err -> ErrorNoticeBox(text = err) }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (hasApiKey) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.darkSurfaceLow)
+                                .border(1.dp, palette.darkOutlineVariant, RoundedCornerShape(8.dp))
+                                .clickable(enabled = !busy, role = Role.Button) {
+                                    busy = true
+                                    errorMsg = null
+                                    onRemoveApiKey { res ->
+                                        busy = false
+                                        draftKeyState.clearText()
+                                        res.onFailure { err -> errorMsg = err.message ?: "Failed to remove key." }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp),
+                        ) {
+                            Text(
+                                text = "Remove Key",
+                                color = palette.darkError,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    } else {
                         Text(
-                            text = "Cancel",
-                            color = palette.darkOnSurfaceVariant,
-                            fontSize = 12.sp,
+                            text = "No key stored",
+                            color = palette.amberWarning,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
                         )
                     }
 
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.darkSurfaceLow)
+                                .border(1.dp, palette.darkOutlineVariant, RoundedCornerShape(8.dp))
+                                .clickable(enabled = !busy, role = Role.Button, onClick = onDismiss)
+                                .padding(horizontal = 12.dp),
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                color = palette.darkOnSurfaceVariant,
+                                fontSize = 12.sp,
+                            )
+                        }
+
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.electricViolet)
+                                .clickable(enabled = !busy, role = Role.Button) {
+                                    val trimmed = draftKeyState.text.toString().trim()
+                                    if (trimmed.isEmpty()) {
+                                        errorMsg = "Please enter a valid Gemini API key."
+                                        return@clickable
+                                    }
+                                    busy = true
+                                    errorMsg = null
+                                    onSaveApiKey(trimmed) { res ->
+                                        busy = false
+                                        draftKeyState.clearText()
+                                        res.fold(
+                                            onSuccess = { onDismiss() },
+                                            onFailure = { err ->
+                                                errorMsg = err.message ?: "Failed to save API key securely."
+                                            },
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 14.dp),
+                        ) {
+                            Text(
+                                text = if (busy) "Saving..." else "Save to Vault",
+                                color = palette.darkBackground,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            } else {
+                // PocketPal AI Local Server Config
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.darkSurfaceLow)
+                        .border(1.dp, palette.darkOutlineVariant, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = "Enable Settings → Local API server in PocketPal AI, load a model, and turn off Auto Offload/Load on Android. Only loopback HTTP (127.0.0.1 / localhost) is allowed without HTTPS.",
+                        color = palette.mintStatus,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Server Base URL",
+                        color = palette.darkOnSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    PlainModalTextField(
+                        state = pocketPalUrlState,
+                        placeholder = PocketPalClient.DEFAULT_BASE_URL,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Model Override (optional)",
+                        color = palette.darkOnSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    PlainModalTextField(
+                        state = pocketPalModelState,
+                        placeholder = "Leave blank to use PocketPal's loaded model",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (pocketPalTokenConfigured) {
+                            "Replace Bearer Token (optional, Keystore-encrypted)"
+                        } else {
+                            "Bearer Token (optional, Keystore-encrypted)"
+                        },
+                        color = palette.darkOnSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    MaskedKeyInput(
+                        state = pocketPalTokenState,
+                        placeholder = if (pocketPalTokenConfigured) "Token saved — paste to replace..." else "Only needed if PocketPal requires a key",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                pocketPalStatusMsg?.let { status ->
                     Box(
-                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .height(34.dp)
+                            .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(palette.electricViolet)
-                            .clickable(enabled = !busy, role = Role.Button) {
-                                val trimmed = draftKeyState.text.toString().trim()
-                                if (trimmed.isEmpty()) {
-                                    errorMsg = "Please enter a valid Gemini API key."
-                                    return@clickable
-                                }
-                                busy = true
-                                errorMsg = null
-                                onSaveApiKey(trimmed) { res ->
-                                    busy = false
-                                    draftKeyState.clearText()
-                                    res.fold(
-                                        onSuccess = { onDismiss() },
-                                        onFailure = { err ->
-                                            errorMsg = err.message ?: "Failed to save API key securely."
-                                        },
-                                    )
-                                }
-                            }
-                            .padding(horizontal = 14.dp),
+                            .background(palette.mintStatus.copy(alpha = 0.12f))
+                            .border(1.dp, palette.mintStatus.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {
                         Text(
-                            text = if (busy) "Saving..." else "Save to Vault",
-                            color = palette.darkBackground,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            text = status,
+                            color = palette.mintStatus,
+                            fontSize = 11.5.sp,
                         )
+                    }
+                }
+
+                errorMsg?.let { err -> ErrorNoticeBox(text = err) }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.darkSurfaceLow)
+                                .border(1.dp, palette.darkOutlineVariant, RoundedCornerShape(8.dp))
+                                .clickable(enabled = !busy && !isTestingPocketPal, role = Role.Button) {
+                                    errorMsg = null
+                                    pocketPalStatusMsg = null
+                                    onTestPocketPalConnection(pocketPalUrlState.text.toString()) { res ->
+                                        res.fold(
+                                            onSuccess = { modelName ->
+                                                pocketPalStatusMsg = "Connected: $modelName"
+                                            },
+                                            onFailure = { err ->
+                                                errorMsg = err.message ?: "Could not connect to PocketPal AI."
+                                            },
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 10.dp),
+                        ) {
+                            Text(
+                                text = if (isTestingPocketPal) "Testing..." else "Test",
+                                color = palette.darkPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+
+                        if (pocketPalTokenConfigured) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.darkSurfaceLow)
+                                    .border(1.dp, palette.darkOutlineVariant, RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !busy, role = Role.Button) {
+                                        busy = true
+                                        errorMsg = null
+                                        onRemovePocketPalToken { res ->
+                                            busy = false
+                                            pocketPalTokenState.clearText()
+                                            res.onFailure { err -> errorMsg = err.message ?: "Failed to remove token." }
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp),
+                            ) {
+                                Text(
+                                    text = "Clear Token",
+                                    color = palette.darkError,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.darkSurfaceLow)
+                                .border(1.dp, palette.darkOutlineVariant, RoundedCornerShape(8.dp))
+                                .clickable(enabled = !busy, role = Role.Button, onClick = onDismiss)
+                                .padding(horizontal = 12.dp),
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                color = palette.darkOnSurfaceVariant,
+                                fontSize = 12.sp,
+                            )
+                        }
+
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.electricViolet)
+                                .clickable(enabled = !busy, role = Role.Button) {
+                                    busy = true
+                                    errorMsg = null
+                                    val tokenInput = pocketPalTokenState.text.toString().trim().ifEmpty { null }
+                                    onSavePocketPalConfig(
+                                        pocketPalUrlState.text.toString(),
+                                        pocketPalModelState.text.toString(),
+                                        tokenInput,
+                                    ) { res ->
+                                        busy = false
+                                        pocketPalTokenState.clearText()
+                                        res.fold(
+                                            onSuccess = { onDismiss() },
+                                            onFailure = { err ->
+                                                errorMsg = err.message ?: "Failed to save PocketPal settings."
+                                            },
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 14.dp),
+                        ) {
+                            Text(
+                                text = if (busy) "Saving..." else "Save",
+                                color = palette.darkBackground,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlainModalTextField(
+    state: TextFieldState,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPromptForgePalette.current
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(palette.darkBackground)
+            .border(1.dp, palette.darkOutlineVariant, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp),
+    ) {
+        BasicTextField(
+            state = state,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            cursorBrush = SolidColor(palette.electricViolet),
+            textStyle = TextStyle(
+                color = palette.darkOnSurface,
+                fontFamily = PromptForgeMonoFamily,
+                fontSize = 12.sp,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+            decorator = { inner ->
+                if (state.text.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = palette.darkOutline,
+                        fontFamily = PromptForgeMonoFamily,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                inner()
+            },
+        )
     }
 }
 

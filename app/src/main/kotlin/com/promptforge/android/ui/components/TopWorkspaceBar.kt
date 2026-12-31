@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.promptforge.android.domain.AiProvider
 import com.promptforge.android.domain.TooltipMode
 import com.promptforge.android.ui.theme.LocalPromptForgePalette
 import com.promptforge.android.ui.theme.PromptForgeMonoFamily
@@ -66,6 +67,7 @@ data class TopBarCallbacks(
 @Composable
 fun TopWorkspaceBar(
     hasApiKey: Boolean,
+    aiProvider: AiProvider = AiProvider.GEMINI,
     workspaceName: String,
     draftCount: Int,
     canUndo: Boolean,
@@ -184,20 +186,22 @@ fun TopWorkspaceBar(
                     }
                 }
 
+                val isPocketPal = aiProvider == AiProvider.POCKETPAL
+                val isReady = isPocketPal || hasApiKey
                 InfoTooltip(
-                    text = if (hasApiKey) {
-                        "Gemini API Key Connected (Android Keystore)"
-                    } else {
-                        "No Gemini API key stored — tap to configure"
+                    text = when {
+                        isPocketPal -> "Using local PocketPal AI server"
+                        hasApiKey -> "Gemini API Key Connected (Android Keystore)"
+                        else -> "No Gemini API key stored — tap to configure"
                     },
-                    beginnerTitle = "Android Keystore API Vault",
-                    beginnerText = if (hasApiKey) {
-                        "Your Gemini API key is encrypted inside Android Keystore. Tap to replace or remove it."
-                    } else {
-                        "Tap to paste and encrypt your Gemini API key in Android Keystore so AI Spark and Blueprint Generation work."
+                    beginnerTitle = if (isPocketPal) "PocketPal AI (On-Device)" else "Android Keystore API Vault",
+                    beginnerText = when {
+                        isPocketPal -> "Requests are sent to your local PocketPal AI server instead of Gemini. Tap to configure URL, model, or switch providers."
+                        hasApiKey -> "Your Gemini API key is encrypted inside Android Keystore. Tap to replace it or switch to PocketPal AI."
+                        else -> "Tap to save your Gemini API key in Android Keystore or switch to local PocketPal AI."
                     },
                 ) {
-                    val statusColor = if (hasApiKey) palette.mintStatus else palette.amberWarning
+                    val statusColor = if (isReady) palette.mintStatus else palette.amberWarning
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -215,8 +219,12 @@ fun TopWorkspaceBar(
                                 .background(statusColor),
                         )
                         Text(
-                            text = if (hasApiKey) "API" else "API Key",
-                            color = if (hasApiKey) palette.darkOnSurface else palette.amberWarning,
+                            text = when {
+                                isPocketPal -> "PocketPal"
+                                hasApiKey -> "API"
+                                else -> "API Key"
+                            },
+                            color = if (isReady) palette.darkOnSurface else palette.amberWarning,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                         )
