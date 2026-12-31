@@ -45,7 +45,7 @@ jobs:
 
       - name: Upload test & lint reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-and-lint-reports
           path: |
@@ -110,7 +110,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/promptforge-release.jks"
 
       - name: Upload APK artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.signing-check.outputs.artifact_name }}
           path: |
