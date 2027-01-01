@@ -160,7 +160,7 @@ class GeminiClientTest {
         try {
             GeminiClient.readBoundedBody(ByteArrayInputStream(oversized), 1024L)
             fail("Expected ResponseTooLargeException")
-        } catch (expected: GeminiClient.ResponseTooLargeException) {
+        } catch (expected: ResponseTooLargeException) {
             val mapped = GeminiClient.mapNetworkError(expected, "AIzaSyFakeTestSecret1234567890")
             assertTrue(mapped.contains("unexpectedly large"))
         }

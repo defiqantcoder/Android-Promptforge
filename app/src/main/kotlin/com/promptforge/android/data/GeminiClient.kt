@@ -23,6 +23,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Thrown when a remote server returns more data than the in-memory safety budget allows. */
+class ResponseTooLargeException(limitBytes: Long) :
+    IOException("Response exceeded the ${limitBytes / (1024L * 1024L)} MB safety limit.")
+
 class GeminiClient(
     private val apiKeyProvider: ApiKeyProvider,
 ) : AiBlueprintClient {
@@ -372,10 +376,6 @@ class GeminiClient(
                 trimmed
             }
         }
-
-        /** Thrown when a remote server returns more data than the in-memory safety budget allows. */
-        class ResponseTooLargeException(limitBytes: Long) :
-            IOException("Response exceeded the ${limitBytes / (1024L * 1024L)} MB safety limit.")
 
         /**
          * Reads an HTTP response body as UTF-8 while enforcing a hard byte cap so a misbehaving or

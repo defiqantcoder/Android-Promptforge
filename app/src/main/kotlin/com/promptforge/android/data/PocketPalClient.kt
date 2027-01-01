@@ -450,7 +450,7 @@ class PocketPalClient(
 
         fun mapNetworkError(err: IOException, token: String): String {
             val message = when (err) {
-                is GeminiClient.ResponseTooLargeException ->
+                is ResponseTooLargeException ->
                     "PocketPal AI returned an unexpectedly large response. Try again or lower max tokens."
                 is SocketTimeoutException ->
                     "PocketPal AI timed out while generating. On-device models can take longer; try again or pick a smaller model."
