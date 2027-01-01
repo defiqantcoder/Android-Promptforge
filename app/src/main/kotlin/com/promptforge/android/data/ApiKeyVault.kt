@@ -108,44 +108,42 @@ class ApiKeyVault(context: Context) : ApiKeyProvider {
         readSecretFromFile(pocketPalTokenFile, MISSING_POCKETPAL_TOKEN_MSG)
     }
 
-    private fun writeSecretToFile(targetFile: File, secret: String, errorMessage: String): Result<Unit> {
-        return runCatching {
-            val secretKey = getOrCreateSecretKey()
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
-            val iv = cipher.iv
-            require(iv.isNotEmpty() && iv.size <= 32) { "Unexpected GCM IV size" }
-            val encrypted = cipher.doFinal(secret.encodeToByteArray())
+    private fun writeSecretToFile(targetFile: File, secret: String, errorMessage: String): Result<Unit> = runCatching {
+        val secretKey = getOrCreateSecretKey()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        val iv = cipher.iv
+        require(iv.isNotEmpty() && iv.size <= 32) { "Unexpected GCM IV size" }
+        val encrypted = cipher.doFinal(secret.encodeToByteArray())
 
-            val payload = ByteArray(1 + iv.size + encrypted.size)
-            payload[0] = iv.size.toByte()
-            System.arraycopy(iv, 0, payload, 1, iv.size)
-            System.arraycopy(encrypted, 0, payload, 1 + iv.size, encrypted.size)
+        val payload = ByteArray(1 + iv.size + encrypted.size)
+        payload[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, payload, 1, iv.size)
+        System.arraycopy(encrypted, 0, payload, 1 + iv.size, encrypted.size)
 
-            val parent = targetFile.parentFile
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs()
+        val parent = targetFile.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tmpFile = File(parent, ".${targetFile.name}.tmp")
+        try {
+            FileOutputStream(tmpFile).use { fos ->
+                fos.write(payload)
+                fos.fd.sync()
             }
-            val tmpFile = File(parent, ".${targetFile.name}.tmp")
-            try {
-                FileOutputStream(tmpFile).use { fos ->
-                    fos.write(payload)
-                    fos.fd.sync()
-                }
-                if (!tmpFile.renameTo(targetFile)) {
-                    targetFile.writeBytes(payload)
-                    tmpFile.delete()
-                }
-            } finally {
-                if (tmpFile.exists()) {
-                    tmpFile.delete()
-                }
+            if (!tmpFile.renameTo(targetFile)) {
+                targetFile.writeBytes(payload)
+                tmpFile.delete()
             }
-        }.fold(
-            onSuccess = { Result.success(Unit) },
-            onFailure = { Result.failure(IllegalStateException(errorMessage)) },
-        )
-    }
+        } finally {
+            if (tmpFile.exists()) {
+                tmpFile.delete()
+            }
+        }
+    }.fold(
+        onSuccess = { Result.success(Unit) },
+        onFailure = { Result.failure(IllegalStateException(errorMessage)) },
+    )
 
     private fun readSecretFromFile(targetFile: File, missingMessage: String): Result<String> {
         if (!targetFile.exists()) {

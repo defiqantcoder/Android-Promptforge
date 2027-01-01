@@ -4,9 +4,11 @@ import com.promptforge.android.domain.ComplexityTier
 import com.promptforge.android.domain.ProjectContext
 import com.promptforge.android.domain.StitchPromptsRequest
 import com.promptforge.android.domain.TargetPlatform
+import java.io.ByteArrayInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class GeminiClientTest {
@@ -143,5 +145,32 @@ class GeminiClientTest {
         )
         assertEquals("Theme: #0F0C1B Purple Glass", parsed.stitchGlobalPrompt)
         assertEquals(2, parsed.stitchScreenPrompts.size)
+    }
+
+    @Test
+    fun boundedBodyReaderReturnsTextWithinLimit() {
+        val text = "{\"ok\":true,\"msg\":\"héllo\"}"
+        val read = GeminiClient.readBoundedBody(ByteArrayInputStream(text.encodeToByteArray()), 1024L)
+        assertEquals(text, read)
+    }
+
+    @Test
+    fun boundedBodyReaderRejectsOversizedResponses() {
+        val oversized = ByteArray(4096) { 'a'.code.toByte() }
+        try {
+            GeminiClient.readBoundedBody(ByteArrayInputStream(oversized), 1024L)
+            fail("Expected ResponseTooLargeException")
+        } catch (expected: ResponseTooLargeException) {
+            val mapped = GeminiClient.mapNetworkError(expected, "AIzaSyFakeTestSecret1234567890")
+            assertTrue(mapped.contains("unexpectedly large"))
+        }
+    }
+
+    @Test
+    fun redirectStatusesAreReportedAndNotRetried() {
+        val mapped = GeminiClient.mapHttpStatus(302, "AIzaSyFakeTestSecret1234567890")
+        assertTrue(mapped.contains("redirect"))
+        assertFalse(mapped.contains("AIza"))
+        assertFalse(GeminiClient.isRetryableStatus(302))
     }
 }

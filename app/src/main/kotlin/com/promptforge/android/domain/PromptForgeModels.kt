@@ -4,7 +4,8 @@ enum class TargetPlatform(val label: String) {
     ANDROID("Android"),
     WEB_APP("Web App"),
     WINDOWS("Windows"),
-    UBUNTU("Ubuntu");
+    UBUNTU("Ubuntu"),
+    ;
 
     val displayPlatform: String
         get() = if (this == WINDOWS) "Windows 11" else label
@@ -18,7 +19,8 @@ enum class TargetPlatform(val label: String) {
 enum class ComplexityTier(val label: String) {
     SIMPLE("Simple"),
     BALANCED("Balanced"),
-    PRO("Pro");
+    PRO("Pro"),
+    ;
 
     companion object {
         fun fromLabel(raw: String): ComplexityTier =
@@ -37,7 +39,8 @@ enum class BlueprintTab(
     TASKS("tasks", "tasks.md", "tasks.md"),
     AGENTS("agents", "AGENTS.md", "AGENTS.md"),
     DESIGN("design", "design.md", "design.md"),
-    STITCH("stitch", "stitch-prompt.txt", "Stitch Studio", isMarkdownFile = false);
+    STITCH("stitch", "stitch-prompt.txt", "Stitch Studio", isMarkdownFile = false),
+    ;
 
     companion object {
         val FILE_TABS: List<BlueprintTab> = entries.filter { it.isMarkdownFile }
@@ -60,7 +63,8 @@ enum class ExpandableField(val wireName: String, val displayLabel: String) {
 enum class ThemePreset(val id: String, val displayName: String, val swatchHex: Long) {
     PURPLE_GLASS("purple-glass", "Purple Glass", 0xFFA855F7),
     OBSIDIAN_MINT("obsidian-mint", "Obsidian Mint", 0xFF34D399),
-    MIDNIGHT("midnight", "Midnight", 0xFF60A5FA);
+    MIDNIGHT("midnight", "Midnight", 0xFF60A5FA),
+    ;
 
     companion object {
         fun fromId(id: String?): ThemePreset =
@@ -70,7 +74,8 @@ enum class ThemePreset(val id: String, val displayName: String, val swatchHex: L
 
 enum class TooltipMode(val id: String, val label: String) {
     BEGINNER("beginner", "Beginner"),
-    SHORT("short", "Short");
+    SHORT("short", "Short"),
+    ;
 
     fun toggled(): TooltipMode = if (this == BEGINNER) SHORT else BEGINNER
 
@@ -82,7 +87,8 @@ enum class TooltipMode(val id: String, val label: String) {
 
 enum class AiProvider(val id: String, val label: String, val shortLabel: String) {
     GEMINI("gemini", "Gemini API", "Gemini"),
-    POCKETPAL("pocketpal", "PocketPal AI", "PocketPal");
+    POCKETPAL("pocketpal", "PocketPal AI", "PocketPal"),
+    ;
 
     companion object {
         fun fromId(id: String?): AiProvider =

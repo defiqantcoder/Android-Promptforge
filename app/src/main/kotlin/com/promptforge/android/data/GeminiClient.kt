@@ -6,13 +6,9 @@ import com.promptforge.android.domain.ExpandFieldResponse
 import com.promptforge.android.domain.ProjectContext
 import com.promptforge.android.domain.StitchPromptsRequest
 import com.promptforge.android.domain.StitchPromptsResponse
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
@@ -20,6 +16,16 @@ import java.net.URL
 import java.net.UnknownHostException
 import javax.net.ssl.HttpsURLConnection
 import kotlin.math.min
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Thrown when a remote server returns more data than the in-memory safety budget allows. */
+class ResponseTooLargeException(limitBytes: Long) :
+    IOException("Response exceeded the ${limitBytes / (1024L * 1024L)} MB safety limit.")
 
 class GeminiClient(
     private val apiKeyProvider: ApiKeyProvider,
@@ -220,6 +226,7 @@ class GeminiClient(
             try {
                 connection = (URL(GEMINI_ENDPOINT).openConnection() as HttpsURLConnection).apply {
                     requestMethod = "POST"
+                    instanceFollowRedirects = false
                     connectTimeout = CONNECT_TIMEOUT_MS
                     this.readTimeout = readTimeoutMs
                     doInput = true
@@ -237,7 +244,7 @@ class GeminiClient(
 
                 val statusCode = connection.responseCode
                 if (statusCode in 200..299) {
-                    val responseBody = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val responseBody = readBoundedBody(connection.inputStream, MAX_RESPONSE_BYTES)
                     val candidateText = runCatching {
                         extractCandidateText(responseBody)
                     }.getOrElse {
@@ -311,6 +318,7 @@ class GeminiClient(
         private const val MAX_RETRIES = 3
         private const val BASE_BACKOFF_MS = 750L
         const val MAX_BACKOFF_MS = 8_000L
+        internal const val MAX_RESPONSE_BYTES: Long = 8L * 1024L * 1024L
 
         private val AIZA_KEY_REGEX = Regex("""AIza[A-Za-z0-9_\-]*""")
         private val QUERY_KEY_REGEX = Regex("""(?i)(key=)[^&\s"']+""")
@@ -369,8 +377,28 @@ class GeminiClient(
             }
         }
 
+        /**
+         * Reads an HTTP response body as UTF-8 while enforcing a hard byte cap so a misbehaving or
+         * malicious endpoint cannot exhaust app memory.
+         */
+        internal fun readBoundedBody(input: InputStream, maxBytes: Long): String = input.use { stream ->
+            val out = ByteArrayOutputStream(16 * 1024)
+            val buffer = ByteArray(8 * 1024)
+            var total = 0L
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) throw ResponseTooLargeException(maxBytes)
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray().toString(Charsets.UTF_8)
+        }
+
         fun mapNetworkError(err: IOException, apiKey: String): String {
             val message = when (err) {
+                is ResponseTooLargeException ->
+                    "Gemini returned an unexpectedly large response. Please try again."
                 is SocketTimeoutException ->
                     "Gemini request timed out. Please check your connection and try again."
                 is UnknownHostException, is ConnectException ->
@@ -391,6 +419,8 @@ class GeminiClient(
                     "The configured Gemini model endpoint was not found."
                 429 ->
                     "Gemini rate limit reached after retries. Wait a moment and try again."
+                in 300..399 ->
+                    "Gemini responded with an unexpected redirect ($statusCode); request was not followed."
                 in 500..599 ->
                     "Gemini service is temporarily unavailable. Please try again shortly."
                 else ->

@@ -3,13 +3,13 @@ package com.promptforge.android.data
 import android.content.Context
 import com.promptforge.android.domain.SaveDraftInput
 import com.promptforge.android.domain.SavedProjectDraft
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Crash-safe offline store persisting up to 20 project drafts in internal storage (`drafts_v1.json`)
@@ -192,7 +192,7 @@ class DraftStore(
             }
 
             val seq = TEMP_SEQ.getAndIncrement()
-            val tmpFile = File(parent, ".${fileLabel}.pf-$seq.tmp")
+            val tmpFile = File(parent, ".$fileLabel.pf-$seq.tmp")
             return try {
                 FileOutputStream(tmpFile).use { fos ->
                     fos.write(contents)
