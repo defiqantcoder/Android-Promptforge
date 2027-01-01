@@ -161,7 +161,11 @@ jobs:
 
   pr-summary:
     name: PR Verification Summary
-    if: always() && github.event_name == 'pull_request'
+    if: >-
+      always() &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
     needs: [lint-and-test, build-artifacts, security-hygiene]
     runs-on: ubuntu-latest
     permissions:

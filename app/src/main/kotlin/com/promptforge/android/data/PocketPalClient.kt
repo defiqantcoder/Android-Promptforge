@@ -6,11 +6,6 @@ import com.promptforge.android.domain.ExpandFieldResponse
 import com.promptforge.android.domain.ProjectContext
 import com.promptforge.android.domain.StitchPromptsRequest
 import com.promptforge.android.domain.StitchPromptsResponse
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.IOException
 import java.net.ConnectException
 import java.net.HttpURLConnection
@@ -18,6 +13,11 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.net.UnknownHostException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Shared contract for AI blueprint & field-expansion backends (Gemini API and PocketPal AI).
@@ -231,6 +231,7 @@ class PocketPalClient(
                 val modelsUrl = "$baseUrl/v1/models"
                 connection = (URL(modelsUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
+                    instanceFollowRedirects = false
                     connectTimeout = TEST_TIMEOUT_MS
                     readTimeout = TEST_TIMEOUT_MS
                     setRequestProperty("Accept", "application/json")
@@ -241,7 +242,7 @@ class PocketPalClient(
 
                 val statusCode = connection.responseCode
                 if (statusCode in 200..299) {
-                    val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val body = GeminiClient.readBoundedBody(connection.inputStream, MAX_RESPONSE_BYTES)
                     val modelId = extractLoadedModelId(body) ?: "PocketPal AI connected"
                     return@withContext Result.success(modelId)
                 }
@@ -284,6 +285,7 @@ class PocketPalClient(
             val endpoint = "$baseUrl/v1/chat/completions"
             connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 this.readTimeout = readTimeoutMs
                 doInput = true
@@ -303,7 +305,7 @@ class PocketPalClient(
 
             val statusCode = connection.responseCode
             if (statusCode in 200..299) {
-                val responseBody = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val responseBody = GeminiClient.readBoundedBody(connection.inputStream, MAX_RESPONSE_BYTES)
                 val extracted = runCatching {
                     extractChatCompletionText(responseBody)
                 }.getOrElse {
@@ -349,6 +351,7 @@ class PocketPalClient(
         private const val TEST_TIMEOUT_MS = 6_000
         private const val EXPAND_TIMEOUT_MS = 90_000
         private const val BLUEPRINTS_TIMEOUT_MS = 120_000
+        private const val MAX_RESPONSE_BYTES: Long = 4L * 1024L * 1024L
 
         fun normalizeBaseUrl(raw: String): Result<String> {
             var trimmed = raw.trim()
@@ -447,6 +450,8 @@ class PocketPalClient(
 
         fun mapNetworkError(err: IOException, token: String): String {
             val message = when (err) {
+                is GeminiClient.ResponseTooLargeException ->
+                    "PocketPal AI returned an unexpectedly large response. Try again or lower max tokens."
                 is SocketTimeoutException ->
                     "PocketPal AI timed out while generating. On-device models can take longer; try again or pick a smaller model."
                 is UnknownHostException, is ConnectException ->
@@ -467,6 +472,8 @@ class PocketPalClient(
                     "PocketPal AI rejected the request payload. Check your model settings and try again."
                 HttpURLConnection.HTTP_UNAVAILABLE ->
                     "No model is loaded in PocketPal AI (503). Load a model and turn off Auto Offload/Load."
+                in 300..399 ->
+                    "PocketPal AI server responded with a redirect ($statusCode). Use the server's direct URL in Settings."
                 in 500..599 ->
                     "PocketPal AI server returned an internal error ($statusCode)."
                 else ->

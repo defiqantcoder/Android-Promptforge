@@ -2,8 +2,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="api_key_vault.bin" />
+        <exclude domain="file" path="pocketpal_token_vault.bin" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="api_key_vault.bin" />
+        <exclude domain="file" path="pocketpal_token_vault.bin" />
     </device-transfer>
 </data-extraction-rules>

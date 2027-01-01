@@ -6,14 +6,14 @@ import android.provider.OpenableColumns
 import com.promptforge.android.domain.StitchColorToken
 import com.promptforge.android.domain.StitchScreenManifestItem
 import com.promptforge.android.domain.StitchZipSummary
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.TreeMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Pure in-memory Google Stitch `.zip` parser (Hard Rule #4: zero temporary files written to disk).
@@ -548,7 +548,8 @@ object StitchZipParser {
                                 lower.startsWith("\"headline\"") ||
                                 lower.startsWith("\"body\"") ||
                                 lower.startsWith("\"mono\"")
-                            ) && trimmed.contains('[')
+                            ) &&
+                            trimmed.contains('[')
                         )
 
                 if (!isFontDecl) continue
