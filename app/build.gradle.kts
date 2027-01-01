@@ -73,6 +73,57 @@ kotlin {
   }
 }
 
+// Patch vulnerable transitive dependencies pulled in by AGP's tooling configurations (e.g. lintClassPath).
+// None of these are runtime APK dependencies.
+configurations.configureEach {
+  resolutionStrategy.eachDependency {
+    when ("${requested.group}:${requested.name}") {
+      "com.google.guava:guava" -> {
+        if (requested.version == "33.4.0-jre") {
+          useVersion("33.7.2-jre")
+          because("Fixes GHSA-xxph-c9ww-hj94 (high)")
+        }
+      }
+      "org.apache.commons:commons-lang3" -> {
+        if (requested.version == "3.16.0") {
+          useVersion("3.18.0")
+          because("Fixes GHSA-j288-q9x7-2f5v (moderate)")
+        }
+      }
+      "org.apache.httpcomponents:httpclient" -> {
+        if (requested.version == "4.5.6") {
+          useVersion("4.5.14")
+          because("Fixes GHSA-7r82-7xv7-xcpj (moderate)")
+        }
+      }
+      "org.apache.httpcomponents:httpmime" -> {
+        if (requested.version == "4.5.6") {
+          useVersion("4.5.14")
+          because("Aligns with httpclient 4.5.14")
+        }
+      }
+      "org.bouncycastle:bcprov-jdk18on" -> {
+        if (requested.version == "1.80.2") {
+          useVersion("1.85")
+          because("Fixes GHSA-9pwp-9qqc-pr26 (critical), GHSA-cggx-vw4r-j93f (high), GHSA-qp49-qgx5-5m26 (high)")
+        }
+      }
+      "org.bouncycastle:bcpkix-jdk18on" -> {
+        if (requested.version == "1.80.2") {
+          useVersion("1.85")
+          because("Fixes GHSA-wg6q-6289-32hp (moderate)")
+        }
+      }
+      "org.bouncycastle:bcutil-jdk18on" -> {
+        if (requested.version == "1.80.2") {
+          useVersion("1.85")
+          because("Aligns with bcprov-jdk18on / bcpkix-jdk18on 1.85")
+        }
+      }
+    }
+  }
+}
+
 dependencies {
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
